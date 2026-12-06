@@ -1,3 +1,21 @@
+import Foundation
+
+enum IconFile {
+    static func read(_ url: URL, consume: (UnsafeRawBufferPointer) -> Void) throws {
+        guard let stream = InputStream(url: url) else { throw CocoaError(.fileReadUnknown) }
+        stream.open()
+        defer { stream.close() }
+        try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 8192) { buffer in
+            while true {
+                let count = stream.read(buffer.baseAddress!, maxLength: buffer.count)
+                if count == 0 { return }
+                guard count > 0 else { throw stream.streamError ?? CocoaError(.fileReadUnknown) }
+                consume(UnsafeRawBufferPointer(start: buffer.baseAddress, count: count))
+            }
+        }
+    }
+}
+
 #if os(macOS)
 import AppKit
 import CoreServices
@@ -18,8 +36,9 @@ enum ApplicationIdentity {
         // 图标可在版本号和安装路径不变时替换，内容摘要用于失效系统注册缓存。
         let iconDigest: String?
         do {
-            let iconData = try Data(contentsOf: iconURL)
-            iconDigest = SHA256.hash(data: iconData).map { String(format: "%02x", $0) }.joined()
+            var hasher = SHA256()
+            try IconFile.read(iconURL) { hasher.update(bufferPointer: $0) }
+            iconDigest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         } catch {
             iconDigest = nil
         }

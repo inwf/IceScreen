@@ -145,7 +145,7 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
         surface.frameView.enhanced = enhanced
         pipeline.output.mailbox.deliver = { [weak self] buffer in
             guard let self, !self.closed else { return }
-            self.surface.frameView.display(buffer)
+            self.surface.frameView.displayCapture(buffer)
             if !self.hasCapturedFrame {
                 self.hasCapturedFrame = true
                 DispatchQueue.main.async { [weak self] in

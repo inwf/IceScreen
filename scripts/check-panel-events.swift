@@ -3,6 +3,7 @@ import CoreVideo
 import QuartzCore
 import IceCore
 import ImageIO
+import IOSurface
 import UniformTypeIdentifiers
 import Darwin
 import Combine
@@ -28,7 +29,7 @@ enum PanelEventChecks {
         case "background": checkBackgroundPanels(application, screen: screen)
         case "controls": checkPanelControls(on: screen)
         case "resize": checkCornerResize(on: screen)
-        case "capture": checkCaptureDetection()
+        case "capture": checkCaptureDetection(); checkCaptureRendering(in: screen.visibleFrame)
         case "transition": checkPreviewTransition(in: screen.visibleFrame)
         case "appearance": checkAppearancePreview(in: screen.visibleFrame)
         case "language": checkLanguageSettings()
@@ -742,6 +743,33 @@ enum PanelEventChecks {
         settle()
         precondition(events.count == 2, "Stopped capture must not deliver detection events.")
         print("Passed native pixel-buffer baseline, change, and stopped-capture checks.")
+    }
+
+    @MainActor private static func checkCaptureRendering(in screen: CGRect) {
+        let panel = makePanel(CGRect(x: screen.midX, y: screen.midY, width: 160, height: 120))
+        let view = FrameView(frame: NSRect(x: 0, y: 0, width: 160, height: 120))
+        panel.contentView = view
+        panel.orderFrontRegardless()
+        defer { panel.close() }
+        var buffer: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        precondition(CVPixelBufferCreate(nil, 160, 120, kCVPixelFormatType_32BGRA, attributes, &buffer) == kCVReturnSuccess)
+        let pixels = buffer!
+        let surface = CVPixelBufferGetIOSurface(pixels)!.takeUnretainedValue()
+        IOSurfaceSetValue(surface, kIOSurfaceICCProfile, CGColorSpace(name: CGColorSpace.sRGB)!.copyICCData()!)
+        view.displayCapture(pixels)
+        precondition(view.layer?.contents as AnyObject? === surface)
+        func usesMetal() -> Bool { view.layer?.sublayers?.contains { $0 is CAMetalLayer } == true }
+        precondition(!usesMetal())
+        var rendered = false
+        view.onFirstFrameRendered = { rendered = true }
+        view.enhanced = true
+        wait("Enabling enhancement must render the retained capture frame.") { rendered }
+        precondition(usesMetal())
+        view.enhanced = false
+        precondition(!usesMetal() && view.layer?.contents as AnyObject? === surface)
+        view.releaseFrame()
+        precondition(view.layer?.contents == nil && !usesMetal())
     }
 
     @MainActor private static func checkSurface(in panel: FloatingPanel) {

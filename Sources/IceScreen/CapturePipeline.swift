@@ -92,22 +92,14 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
 
     private func sample(_ buffer: CVPixelBuffer, at now: TimeInterval) {
         lastSample = now
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
         let stride = CVPixelBufferGetBytesPerRow(buffer)
-        let bytes = base.assumingMemoryBound(to: UInt8.self)
-        var values: [UInt8] = []
-        let side = detector.sensitive ? 64 : 32
-        values.reserveCapacity(side * side)
-        for y in 0..<side {
-            for x in 0..<side {
-                let offset = min(height - 1, (2 * y + 1) * height / (2 * side)) * stride
-                    + min(width - 1, (2 * x + 1) * width / (2 * side)) * 4
-                values.append(UInt8((Int(bytes[offset]) + Int(bytes[offset + 1]) * 2 + Int(bytes[offset + 2])) / 4))
-            }
-        }
+        let bytes = UnsafeRawBufferPointer(start: base, count: height * stride)
+        let values = IdleDetector.luminanceSamples(fromBGRA: bytes, width: width, height: height,
+                                                  bytesPerRow: stride, sensitive: detector.sensitive)
         _ = detector.observe(values, at: now)
         if detector.didChange {
             let initial = detector.isInitialSample

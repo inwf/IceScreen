@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Reduce CPU time spent sampling panel frames and detecting content changes, including small blinking indicators.
+
+---
+
+### 变更
+
+- 减少浮窗画面取样和内容变化检测的 CPU 耗时，包括识别小范围闪烁指示器的情况。
+
 ## 1.2.15 — 2026-11-25
 
 ### Fixed

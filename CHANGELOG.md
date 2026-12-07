@@ -1,18 +1,18 @@
 # Changelog
 
-## Unreleased
+## 1.2.16 — 2026-12-07
 
 ### Changed
 
 - Reduce CPU time spent sampling panel frames and detecting content changes, including small blinking indicators.
-- Display unfiltered, color-tagged BGRA capture surfaces directly in panels and release the shared image renderer when its last user finishes.
+- Reduce memory use for ordinary capture panels by displaying unfiltered, color-tagged BGRA surfaces directly. In one Apple Silicon test with a clock window, the main process used 27.59 MiB, down from 70.22 MiB. With enhancement enabled, it used 75.66 MiB, up from 74.70 MiB.
 
 ---
 
 ### 变更
 
 - 减少浮窗画面取样和内容变化检测的 CPU 耗时，包括识别小范围闪烁指示器的情况。
-- 浮窗直接显示带色彩描述且无需增强的 BGRA 捕获画面，并在最后一个使用者结束后释放共享图像渲染器。
+- 普通浮窗直接显示带色彩描述且无需增强的 BGRA 捕获画面，以减少内存占用。在一次 Apple Silicon 时钟窗口实测中，主进程内存从 70.22 MiB 降至 27.59 MiB。开启增强时，主进程内存从 74.70 MiB 升至 75.66 MiB。
 
 ## 1.2.15 — 2026-11-25
 

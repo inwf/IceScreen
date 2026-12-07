@@ -11,6 +11,10 @@ enum IceScreenApp {
     @MainActor
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        #if MEMORY_COMPARISON
+        if MemoryComparison.handlePermissionOrRelaunch(arguments) { return }
+        let request: CaptureRequest? = nil
+        #else
         if arguments.count == 2, arguments[0] == "--watch-source-windows" {
             SourceWindowRecovery.watch(arguments[1]); return
         }
@@ -19,6 +23,7 @@ enum IceScreenApp {
         let request: CaptureRequest?
         do { request = arguments.isEmpty ? nil : try CaptureRequest.parse(arguments) }
         catch { fputs("IceScreen: \(error.localizedDescription)\n", stderr); exit(64) }
+        #endif
         let app = NSApplication.shared
         if forwardToExistingInstance(request) { return }
         let delegate = AppDelegate(initialRequest: request)
@@ -87,8 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receive(_:)),
             name: .init("org.icescreen.command"), object: Bundle.main.bundleIdentifier ?? "org.icescreen.app")
+        #if MEMORY_COMPARISON
+        MemoryComparison.start(model: model)
+        #else
         if let initialRequest { model.receive(initialRequest) }
         else if !model.screenPermission || !model.accessibilityPermission { showSettings() }
+        #endif
     }
 
     @objc private func receive(_ notification: Notification) {

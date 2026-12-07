@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Reduce CPU time spent sampling panel frames and detecting content changes, including small blinking indicators.
+- Display unfiltered, color-tagged BGRA capture surfaces directly in panels and release the shared image renderer when its last user finishes.
+
+---
+
+### 变更
+
+- 减少浮窗画面取样和内容变化检测的 CPU 耗时，包括识别小范围闪烁指示器的情况。
+- 浮窗直接显示带色彩描述且无需增强的 BGRA 捕获画面，并在最后一个使用者结束后释放共享图像渲染器。
+
 ## 1.2.15 — 2026-11-25
 
 ### Fixed

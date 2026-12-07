@@ -2,6 +2,7 @@
 import AppKit
 import ScreenCaptureKit
 import CoreImage
+import IOSurface
 import Metal
 import QuartzCore
 import IceCore
@@ -92,22 +93,14 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
 
     private func sample(_ buffer: CVPixelBuffer, at now: TimeInterval) {
         lastSample = now
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
         let stride = CVPixelBufferGetBytesPerRow(buffer)
-        let bytes = base.assumingMemoryBound(to: UInt8.self)
-        var values: [UInt8] = []
-        let side = detector.sensitive ? 64 : 32
-        values.reserveCapacity(side * side)
-        for y in 0..<side {
-            for x in 0..<side {
-                let offset = min(height - 1, (2 * y + 1) * height / (2 * side)) * stride
-                    + min(width - 1, (2 * x + 1) * width / (2 * side)) * 4
-                values.append(UInt8((Int(bytes[offset]) + Int(bytes[offset + 1]) * 2 + Int(bytes[offset + 2])) / 4))
-            }
-        }
+        let bytes = UnsafeRawBufferPointer(start: base, count: height * stride)
+        let values = IdleDetector.luminanceSamples(fromBGRA: bytes, width: width, height: height,
+                                                  bytesPerRow: stride, sensitive: detector.sensitive)
         _ = detector.observe(values, at: now)
         if detector.didChange {
             let initial = detector.isInitialSample
@@ -249,7 +242,13 @@ final class CapturePipeline {
 
 @MainActor
 private final class FrameRenderer {
-    static let shared = FrameRenderer()
+    private static weak var active: FrameRenderer?
+    static func shared() -> FrameRenderer {
+        if let active { return active }
+        let renderer = FrameRenderer()
+        active = renderer
+        return renderer
+    }
     let device: MTLDevice
     let commands: MTLCommandQueue
     let context: CIContext
@@ -272,8 +271,9 @@ final class FrameView: NSView {
         var contrast = Preferences().contrastStrength
         var sharpness = Preferences().sharpnessStrength
     }
-    private let metalLayer = CAMetalLayer()
-    private let renderer = FrameRenderer.shared
+    private var metalLayer: CAMetalLayer?
+    private var renderer: FrameRenderer?
+    private var captureSurface: IOSurfaceRef?
     private var current: CVPixelBuffer?
     private let inFlight = DispatchSemaphore(value: 2)
     private var frameGeneration = 0
@@ -290,12 +290,10 @@ final class FrameView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        metalLayer.device = renderer.device
-        metalLayer.pixelFormat = .bgra8Unorm
-        metalLayer.framebufferOnly = false
-        metalLayer.maximumDrawableCount = 2
-        metalLayer.isOpaque = true
-        layer = metalLayer
+        layer = CALayer()
+        layer?.isOpaque = true
+        layer?.contentsGravity = .resize
+        layer?.actions = ["contents": NSNull()]
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -304,29 +302,80 @@ final class FrameView: NSView {
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); updateSize(); render() }
 
     private func updateSize() {
+        guard let metalLayer else { return }
         let scale = window?.backingScaleFactor ?? 2
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.frame = layer?.bounds ?? bounds
         metalLayer.contentsScale = scale
         metalLayer.drawableSize = CGSize(width: max(2, bounds.width * scale), height: max(2, bounds.height * scale))
+        CATransaction.commit()
     }
 
-    func display(_ buffer: CVPixelBuffer) { current = buffer; render() }
+    // ScreenCaptureKit supplies the final crop and size. Core Animation can composite
+    // a tagged BGRA surface directly, without a second set of Metal drawables.
+    func displayCapture(_ buffer: CVPixelBuffer) {
+        captureSurface = nil
+        if CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+           let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue(),
+           IOSurfaceCopyValue(surface, kIOSurfaceColorSpace) != nil || IOSurfaceCopyValue(surface, kIOSurfaceICCProfile) != nil {
+            captureSurface = surface
+        }
+        current = buffer
+        render()
+    }
+
+    func display(_ buffer: CVPixelBuffer) { captureSurface = nil; current = buffer; render() }
     func redraw() { render() }
     func releaseFrame() {
         frameGeneration += 1
         current = nil
-        renderPending = false
-        renderRetry?.cancel()
-        renderRetry = nil
+        captureSurface = nil
+        layer?.contents = nil
+        releaseMetal()
         renderFailure = nil
     }
 
+    private func releaseMetal() {
+        renderPending = false
+        renderRetry?.cancel()
+        renderRetry = nil
+        metalLayer?.removeFromSuperlayer()
+        metalLayer = nil
+        renderer = nil
+    }
+
     var renderingState: String {
-        "windowVisible=\(window?.isVisible == true), windowAlpha=\(window?.alphaValue ?? 0), bounds=\(bounds), drawableSize=\(metalLayer.drawableSize), pending=\(renderPending), error=\(renderFailure ?? "none")"
+        "windowVisible=\(window?.isVisible == true), windowAlpha=\(window?.alphaValue ?? 0), bounds=\(bounds), drawableSize=\(metalLayer?.drawableSize ?? .zero), pending=\(renderPending), error=\(renderFailure ?? "none")"
     }
 
     private func render() {
         guard let current, window?.isVisible == true, window?.alphaValue ?? 0 > 0,
               bounds.width > 0, bounds.height > 0 else { return }
+        let filtering = enhanced && (enhancement.contrast > 0 || enhancement.sharpness > 0)
+        if let captureSurface, !filtering, onFirstFrameRendered == nil {
+            if metalLayer != nil {
+                frameGeneration += 1
+                releaseMetal()
+            }
+            layer?.contents = captureSurface
+            return
+        }
+        let renderer = self.renderer ?? FrameRenderer.shared()
+        self.renderer = renderer
+        if metalLayer == nil {
+            let metal = CAMetalLayer()
+            metal.device = renderer.device
+            metal.pixelFormat = .bgra8Unorm
+            metal.framebufferOnly = false
+            metal.maximumDrawableCount = 2
+            layer?.addSublayer(metal)
+            metalLayer = metal
+            updateSize()
+        }
+        guard let metalLayer else { return }
+        metalLayer.isOpaque = layer?.isOpaque == true
+        layer?.contents = nil
         guard inFlight.wait(timeout: .now()) == .success else { renderPending = true; return }
         guard let drawable = metalLayer.nextDrawable(), let command = renderer.commands.makeCommandBuffer() else {
             inFlight.signal()

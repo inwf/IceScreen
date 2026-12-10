@@ -4,13 +4,13 @@
 
 ### Changed
 
-- The settings sidebar highlight now follows your selection from one page to the next, including when you reverse direction. With Reduce Motion enabled, the detail pane fades in place.
+- The settings sidebar highlight follows your selection, including when you reverse direction. The new detail page starts appearing as soon as you select a category. With Reduce Motion enabled, pages fade in place.
 
 ---
 
 ### 变更
 
-- 设置侧栏的高亮会移动到新选中的页面，中途反向选择时会随之折返。开启系统「减弱动态效果」后，详情页在原位淡入淡出。
+- 设置侧栏的高亮会随选择移动，中途反向选择时会随之折返。选中分类时，右侧的新页面立即开始淡入。开启系统「减弱动态效果」后，页面在原位淡入淡出。
 
 ## 1.2.16 — 2026-12-07
 

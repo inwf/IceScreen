@@ -236,7 +236,7 @@ Frame rate is chosen per app: 1, 5, 10, 15, 24, 30, or 60 FPS, with 10 FPS as th
 
 **Settings → Panels** also sets where new panels appear on screen and whether they show over full-screen apps. **Settings → General** turns on launch at login and can hide the menu bar icon; open IceScreen again from Applications to get back to settings.
 
-Click a category in the settings sidebar or use the arrow keys to switch pages. You can change direction while the highlight is moving. Turn on **Reduce motion** in macOS accessibility settings for an in-place fade.
+Click a category in the settings sidebar or use the arrow keys. The new page starts appearing as the previous one fades. You can change direction while the highlight is moving. Turn on **Reduce motion** in macOS accessibility settings for an in-place fade.
 
 
 ## Command line

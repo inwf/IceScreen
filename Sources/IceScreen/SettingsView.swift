@@ -39,7 +39,6 @@ struct SettingsView: View {
                                             ideal: language == .english ? 220 : 200, max: 240)
         } detail: {
             ZStack {
-                Color(nsColor: .windowBackgroundColor)
                 detail(page)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transaction { transaction in
@@ -48,9 +47,12 @@ struct SettingsView: View {
                     .id(page)
                     .transition(SettingsDetailTransition(reduceMotion: reduceMotion))
             }
+            .background { Color(nsColor: .windowBackgroundColor) }
             .clipped()
             .transaction { transaction in
-                if let motion = transaction[SettingsNavigationMotion.self] { transaction.animation = .easeInOut(duration: motion.duration) }
+                if let motion = transaction[SettingsNavigationMotion.self] {
+                    transaction.animation = motion.detailAnimation
+                }
             }
             .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(page.title(in: language))

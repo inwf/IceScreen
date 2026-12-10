@@ -3,7 +3,7 @@ import Foundation
 struct SettingsPageMotion {
     let keyboard: Bool
     let reduceMotion: Bool
-    var duration: TimeInterval { reduceMotion ? 0.15 : (keyboard ? 0.19 : 0.28) }
+    var sidebarDuration: TimeInterval { reduceMotion ? 0.15 : (keyboard ? 0.19 : 0.28) }
 
     // The leading edge leaves first and the trailing edge arrives last. Cap the
     // stretch even when jumping across all seven rows, including the section gap.
@@ -26,17 +26,19 @@ struct SettingsPageMotion {
         return CGRect(x: mix(start.midX, end.midX) - width / 2,
                       y: mix(start.midY, end.midY) - height / 2, width: width, height: height)
     }
-
-    func fade(entering: Bool) -> (delay: TimeInterval, duration: TimeInterval) {
-        if reduceMotion { return (0, duration) }
-        return entering ? (duration * 0.50, duration * 0.50) : (0, duration * 0.30)
-    }
 }
 
 #if os(macOS)
 import AppKit
 import QuartzCore
 import SwiftUI
+
+extension SettingsPageMotion {
+    // Both pages use this animation from the moment the sidebar selection changes.
+    var detailAnimation: Animation {
+        .easeInOut(duration: reduceMotion ? 0.15 : (keyboard ? 0.09 : 0.12))
+    }
+}
 
 struct SettingsNavigationMotion: TransactionKey {
     static let defaultValue: SettingsPageMotion? = nil
@@ -48,11 +50,6 @@ struct SettingsDetailTransition: Transition {
     func body(content: Content, phase: TransitionPhase) -> some View {
         content
             .opacity(phase.isIdentity ? 1 : 0)
-            .transaction { transaction in
-                guard let motion = transaction[SettingsNavigationMotion.self] else { return }
-                let fade = motion.fade(entering: phase != .didDisappear)
-                transaction.animation = .easeInOut(duration: fade.duration).delay(fade.delay)
-            }
             .offset(x: !reduceMotion && phase == .willAppear ? -10 : 0)
             .allowsHitTesting(phase != .didDisappear)
             .accessibilityHidden(phase == .didDisappear)
@@ -165,7 +162,7 @@ final class SettingsSidebarMotion: ObservableObject {
         let end = layer.convert(layer.bounds, to: reference)
         guard !start.isEmpty, !end.isEmpty, start != end else { return }
         let flight = Flight(source: source, row: row, layers: layers, temporaryBacking: temporaryBacking,
-                            start: start, end: end, duration: motion.duration)
+                            start: start, end: end, duration: motion.sidebarDuration)
         self.flight = flight
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -194,7 +191,7 @@ final class SettingsSidebarMotion: ObservableObject {
                 transform.m42 = point.y - moving.position.y
                 return NSValue(caTransform3D: CATransform3DConcat(moving.transform, transform))
             }
-            animation.duration = motion.duration
+            animation.duration = motion.sidebarDuration
             animation.beginTime = moving.convertTime(flight.startedAt, from: nil)
             animation.timingFunction = CAMediaTimingFunction(name: .linear)
             moving.add(animation, forKey: Self.animationKey)

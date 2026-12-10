@@ -1,6 +1,7 @@
 import AppKit
 import CoreVideo
 import QuartzCore
+import SwiftUI
 import IceCore
 import ImageIO
 import IOSurface
@@ -484,9 +485,12 @@ enum PanelEventChecks {
         let pointer = SettingsPageMotion(keyboard: false, reduceMotion: false)
         let keyboard = SettingsPageMotion(keyboard: true, reduceMotion: false)
         let reduced = SettingsPageMotion(keyboard: false, reduceMotion: true)
-        precondition(keyboard.duration < pointer.duration && reduced.duration == 0.15)
-        precondition(pointer.fade(entering: true).delay == pointer.duration / 2 && reduced.fade(entering: true).delay == 0)
-        precondition(pointer.fade(entering: false).duration == pointer.duration * 0.30)
+        precondition(keyboard.sidebarDuration < pointer.sidebarDuration && reduced.sidebarDuration == 0.15)
+        precondition(pointer.detailAnimation == .easeInOut(duration: 0.12)
+                     && keyboard.detailAnimation == .easeInOut(duration: 0.09),
+                     "The detail crossfade must start immediately for both pointer and keyboard selection.")
+        precondition(reduced.detailAnimation == .easeInOut(duration: 0.15)
+                     && SettingsPageMotion(keyboard: true, reduceMotion: true).detailAnimation == reduced.detailAnimation)
         choose(.general)
         let first = anchor(.general)
         let last = anchor(.about)
@@ -545,6 +549,10 @@ enum PanelEventChecks {
         } else {
             choose(.about)
         }
+        choose(.media)
+        choose(.about)
+        let link = renderedAXFrame(in: window.contentView!, identifier: "about.github")
+        precondition(window.frame.intersects(link), "After rapid selection, the last page must expose its real controls.")
         choose(.general)
         motion.move(from: .about, to: .general, motion: reduced)
         precondition(selectionAnimation(origin) == nil && selectionAnimation(destination) == nil)
@@ -565,7 +573,7 @@ enum PanelEventChecks {
             precondition(controller.state.selection == .floatingWindows && rebuilt.selectedRow == rebuilt.row(for: selected))
             precondition(selectionAnimation(selected.row!) == nil, "A language rebuild must settle the native highlight.")
         }
-        print("Passed settings first/last row geometry, immediate selection, interrupted navigation, reduced motion, keyboard repeats, and bilingual sidebar checks.")
+        print("Passed settings first/last row geometry, detail animation timing, interrupted navigation, final detail control, reduced motion, keyboard repeats, and bilingual sidebar checks.")
     }
 
     @MainActor private static func checkAppearancePreview(in screen: NSRect) {

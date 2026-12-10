@@ -20,7 +20,7 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
     }
     let source: SCWindow
     let focusTarget: SourceWindowTarget
-    let pipeline: CapturePipeline
+    private(set) var pipeline: CapturePipeline
     let panel: FloatingPanel
     let surface: PanelSurface
     @Published private(set) var fps: Int
@@ -59,6 +59,7 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
     private var mediaEnabled = true
     private(set) var mediaSeekEnabled = true
     private var resizeTask: Task<Void, Never>?
+    private var regionTransition: RegionCaptureTransition?
     private var focusTask: Task<Void, Never>?
     private var previousWindow: SourceWindowTarget?
     private var returnTask: Task<Void, Never>?
@@ -143,6 +144,12 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
             self?.autoHide = enabled
         }
         surface.frameView.enhanced = enhanced
+        bindPipeline()
+        configureDetection()
+        updateStatus()
+    }
+
+    private func bindPipeline() {
         pipeline.output.mailbox.deliver = { [weak self] buffer in
             guard let self, !self.closed else { return }
             self.surface.frameView.displayCapture(buffer)
@@ -166,7 +173,6 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
             }
             if wasIdle || (changed && self.changeDetection) { self.updateStatus() }
         }
-        configureDetection()
         pipeline.onError = { [weak self] error in
             guard let self else { return }
             self.failure = error.localizedDescription
@@ -174,14 +180,42 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
             self.syncRunning()
             self.updateStatus()
         }
-        updateStatus()
     }
 
-    func start() {
+    func start(transition: RegionCaptureTransition? = nil) {
+        if let transition {
+            if shouldCapture, !autoHidden {
+                regionTransition = transition
+                transition.attach(to: surface) { [weak self, weak transition] in
+                    if self?.regionTransition === transition { self?.regionTransition = nil }
+                }
+            } else { transition.finish() }
+        }
         panel.orderFrontRegardless()
+        regionTransition?.window.order(.above, relativeTo: panel.windowNumber)
         configure()
         syncRunning()
         pointerMoved(to: NSEvent.mouseLocation)
+    }
+
+    func reuse(source: SCWindow, viewport: Viewport, transition: RegionCaptureTransition?) {
+        regionTransition?.finish()
+        if let transition {
+            // SCStream's in-place configuration update can still deliver the old crop.
+            // A fresh output mailbox ties the first rendered frame to this selection.
+            pipeline.close()
+            pipeline = CapturePipeline(source: source)
+            hasCapturedFrame = false
+            bindPipeline()
+            pipeline.output.configureIdle(idleDetection || changeDetection, sensitive: sensitiveDetection)
+            setViewport(viewport, sourceSize: source.frame.size)
+            if paused { togglePaused() }
+            start(transition: transition)
+        } else {
+            setViewport(viewport)
+            if paused { togglePaused() }
+            panel.orderFrontRegardless()
+        }
     }
 
     private func configure() {
@@ -190,8 +224,15 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
                            scale: panel.backingScaleFactor, fps: fps)
     }
 
+    private var shouldCapture: Bool { !closed && !sourcePaused && !stageInactive && visibility.shouldCapture }
+
+    func dismissPendingRegionOutline() {
+        if regionTransition?.isRevealed == false { regionTransition?.finish() }
+    }
+
     private func syncRunning() {
-        let running = !closed && !sourcePaused && !stageInactive && visibility.shouldCapture
+        let running = shouldCapture
+        if !running { regionTransition?.finish() }
         if detectionSuspended == running {
             detectionSuspended = !running
             detection.reset()
@@ -215,12 +256,16 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
         syncRunning()
     }
 
-    func setViewport(_ value: Viewport) {
-        guard viewport != value else { return }
+    func setViewport(_ value: Viewport, sourceSize updatedSize: CGSize? = nil) {
+        let size = updatedSize ?? sourceSize
+        let resized = size != sourceSize
+        guard viewport != value || resized else { return }
+        regionTransition?.finish()
         let oldRatio = viewport.rect.width / viewport.rect.height
+        sourceSize = size
         viewport = value
         configureDetection()
-        if abs(oldRatio - value.rect.width / value.rect.height) > 0.00001 { fitPanelToContent() }
+        if resized || abs(oldRatio - value.rect.width / value.rect.height) > 0.00001 { fitPanelToContent() }
         configure()
         idle = false
         updateStatus()
@@ -479,6 +524,7 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
     }
 
     private func applyAutoHidden(animated: Bool = true) {
+        regionTransition?.finish()
         let value = autoHidden
         let opacity = value ? visibility.autoHideOpacity : panelOpacity
         panel.ignoresMouseEvents = value
@@ -573,6 +619,7 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
         focusTask?.cancel()
         guard !closed else { return }
         closed = true
+        regionTransition?.finish()
         autoHideSubscription?.cancel()
         hint.close()
         resizeTask?.cancel()
@@ -584,7 +631,14 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
     }
 
     func windowWillClose(_ notification: Notification) { close() }
-    func windowWillStartLiveResize(_ notification: Notification) { userIsResizing = true; beginInteraction() }
+    func windowDidMove(_ notification: Notification) {
+        if regionTransition?.isRevealed == true { regionTransition?.finish() }
+    }
+    func windowWillStartLiveResize(_ notification: Notification) {
+        regionTransition?.finish()
+        userIsResizing = true
+        beginInteraction()
+    }
     func windowDidEndLiveResize(_ notification: Notification) {
         userIsResizing = false
         onResize?(Double(panel.frame.width))
@@ -599,6 +653,7 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
         return CGSize(width: frameSize.width, height: frameSize.width / ratio)
     }
     func windowDidResize(_ notification: Notification) {
+        if regionTransition?.isRevealed == true { regionTransition?.finish() }
         guard !userIsResizing else { return }
         resizeTask?.cancel()
         resizeTask = Task { [weak self] in

@@ -31,7 +31,9 @@ enum PanelEventChecks {
         case "controls": checkPanelControls(on: screen)
         case "resize": checkCornerResize(on: screen)
         case "capture": checkCaptureDetection(); checkCaptureRendering(in: screen.visibleFrame)
-        case "transition": checkPreviewTransition(in: screen.visibleFrame)
+        case "transition":
+            checkPreviewTransition(in: screen.visibleFrame)
+            checkRegionCaptureTransition(in: screen.visibleFrame)
         case "appearance": checkAppearancePreview(in: screen.visibleFrame)
         case "language": checkLanguageSettings()
         case "settings": checkSettingsResourceLifetime()
@@ -840,6 +842,123 @@ enum PanelEventChecks {
         precondition(!cancelled.window.isVisible && !cancelled.isRevealed,
                      "Cancelling before the first frame must not reveal a late preview.")
         print("Passed native preview first-frame, panel transition, cancellation, replacement, and reduced-motion checks.")
+    }
+
+    @MainActor private static func checkRegionCaptureTransition(in screen: NSRect) {
+        let source = CGRect(x: screen.minX + 24, y: screen.minY + 24, width: 320, height: 192)
+        let target = makePanel(CGRect(x: screen.maxX - 216, y: screen.maxY - 176, width: 192, height: 128))
+        let surface = PanelSurface(frame: CGRect(origin: .zero, size: target.frame.size))
+        target.contentView = surface
+        target.orderFrontRegardless()
+        defer { target.close() }
+        surface.layoutSubtreeIfNeeded()
+        let view = surface.frameView
+        let destination = target.convertToScreen(surface.convert(surface.bounds, to: nil))
+        let selector = RegionSelector()
+        var result: RegionSelector.Selection?
+        let top = NSScreen.screens.first!.frame.maxY
+        let sourceFrame = CGRect(x: source.minX, y: top - source.maxY, width: source.width, height: source.height)
+        selector.select(frame: sourceFrame) {
+            result = $0
+        }
+        let picker = NSApp.windows.first { $0.isVisible && $0.contentView is RegionSurface }!
+        let drag = picker.contentView as! RegionSurface
+        let raw = CGRect(x: 315, y: 186, width: 5, height: 6)
+        let selected = picker.convertToScreen(drag.convert(raw, to: nil))
+        func event(_ type: NSEvent.EventType, _ point: CGPoint, in view: RegionSurface) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                               windowNumber: view.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        drag.mouseDown(with: event(.leftMouseDown, CGPoint(x: raw.maxX, y: raw.maxY), in: drag))
+        drag.mouseUp(with: event(.leftMouseUp, CGPoint(x: raw.minX, y: raw.minY), in: drag))
+        guard let result else { preconditionFailure("Releasing a valid reverse drag must commit a region.") }
+        let opening = result.transition
+        defer { opening.finish() }
+        precondition(!selector.isPresented && !picker.isVisible && opening.window.ignoresMouseEvents
+                     && !opening.window.canBecomeKey && !opening.window.isKeyWindow)
+        precondition(drag.outline.superlayer === opening.window.contentView?.layer,
+                     "Releasing the pointer must transfer the same selection outline.")
+        precondition(result.viewport.sourceRect(in: source.size).width > raw.width,
+                     "The selected edge must exercise minimum crop clamping.")
+
+        var buffer: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        precondition(CVPixelBufferCreate(nil, 192, 128, kCVPixelFormatType_32BGRA, attributes, &buffer) == kCVReturnSuccess)
+        let pixels = buffer!
+        let ioSurface = CVPixelBufferGetIOSurface(pixels)!.takeUnretainedValue()
+        IOSurfaceSetValue(ioSurface, kIOSurfaceICCProfile, CGColorSpace(name: CGColorSpace.sRGB)!.copyICCData()!)
+        var staleCallback = false
+        view.onFirstFrameRendered = { staleCallback = true }
+        view.displayCapture(pixels)
+        var finished = 0
+        opening.attach(to: surface) { finished += 1 }
+        CATransaction.flush()
+        processWindowEvents(for: 0.05)
+        precondition(!staleCallback && !opening.isRevealed && drag.outline.opacity == 1,
+                     "Committing a queued frame from the previous region must leave the outline waiting.")
+        let center = CGPoint(x: destination.midX, y: destination.midY)
+        wait("The real panel must still receive pointer input while waiting for a frame.") {
+            NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == target.windowNumber
+                && surface.target(atWindowPoint: target.convertPoint(fromScreen: center)) is PanelInput
+        }
+        let clock = opening.window.contentView!.layer!
+        let speed = clock.speed, offset = clock.timeOffset
+        let now = clock.convertTime(CACurrentMediaTime(), from: nil)
+        clock.speed = 0
+        clock.timeOffset = now
+        view.displayCapture(pixels)
+        wait("A fresh IOSurface must reveal the selected region.") { opening.isRevealed }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let canvas = opening.window.contentView!
+            let clip = view.superview!.layer!
+            guard view.window === opening.window, let leg = clip.animation(forKey: "region.transform") as? CABasicAnimation,
+                  let initial = (leg.fromValue as? NSValue)?.caTransform3DValue else {
+                preconditionFailure("The real frame view must travel on the click-through window.")
+            }
+            let sample = CALayer()
+            sample.bounds = clip.bounds
+            sample.position = clip.position
+            sample.anchorPoint = clip.anchorPoint
+            sample.transform = initial
+            let first = opening.window.convertToScreen(canvas.convert(canvas.convertFromLayer(sample.frame), to: nil))
+            precondition(abs(first.minX - selected.minX) < 0.01 && abs(first.minY - selected.minY) < 0.01
+                         && abs(first.width - raw.width) < 0.01 && abs(first.height - raw.height) < 0.01)
+            precondition(view.layer?.animation(forKey: "region.transform") != nil && leg.duration == 0.32)
+        }
+        clock.timeOffset = offset
+        clock.speed = speed
+        wait("The frame must return to the real floating panel.") { opening.isFinished }
+        precondition(finished == 1 && view.superview === surface && !opening.window.isVisible
+                     && target.convertToScreen(view.convert(view.bounds, to: nil)) == destination)
+
+        let interrupted = RegionCaptureTransition(selection: selected, crop: selected, outline: CALayer())
+        interrupted.attach(to: surface) {}
+        view.displayCapture(pixels)
+        wait("The next selection must be interruptible during its flight.") { interrupted.isRevealed }
+        interrupted.finish()
+        let reduced = RegionCaptureTransition(selection: selected, crop: selected, outline: CALayer(), reduceMotion: true)
+        reduced.attach(to: surface) {}
+        defer { reduced.finish() }
+        CATransaction.flush()
+        processWindowEvents(for: 0.35)
+        precondition(!reduced.isRevealed && !interrupted.window.isVisible)
+        view.displayCapture(pixels)
+        wait("Reduced motion must reveal the new frame in place.") { reduced.isRevealed }
+        precondition(view.superview === surface && view.layer?.animation(forKey: "region.transform") == nil)
+        wait("The in-place fade must complete.") { reduced.isFinished }
+        precondition(surface.layer?.opacity == 1 && view.layer?.contents as AnyObject? === ioSurface)
+        var cancelled = false
+        selector.select(frame: sourceFrame) { cancelled = $0 == nil }
+        let second = NSApp.windows.first { $0.isVisible && $0.contentView is RegionSurface }!
+        let partial = second.contentView as! RegionSurface
+        partial.mouseDown(with: event(.leftMouseDown, .zero, in: partial))
+        partial.mouseDragged(with: event(.leftMouseDragged, CGPoint(x: 20, y: 30), in: partial))
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                      windowNumber: second.windowNumber, context: nil, characters: "\u{1b}",
+                                      charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        partial.keyDown(with: escape)
+        precondition(cancelled && !selector.isPresented && !second.isVisible)
+        print("Passed region selection release, crop mapping, stale-frame rejection, live-view handoff, cancellation and reduced-motion checks.")
     }
 
     @MainActor private static func checkCaptureDetection() {

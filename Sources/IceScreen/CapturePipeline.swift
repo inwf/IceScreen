@@ -280,7 +280,9 @@ final class FrameView: NSView {
     private var renderPending = false
     private var renderRetry: Task<Void, Never>?
     private(set) var renderFailure: String?
+    var transitionBackingScale: CGFloat? { didSet { updateSize() } }
     var onFirstFrameRendered: (() -> Void)?
+    var onRenderFailure: (() -> Void)?
     var enhancement = Enhancement() { didSet { if oldValue != enhancement { render() } } }
     var enhanced: Bool {
         get { enhancement.enabled }
@@ -303,7 +305,7 @@ final class FrameView: NSView {
 
     private func updateSize() {
         guard let metalLayer else { return }
-        let scale = window?.backingScaleFactor ?? 2
+        let scale = transitionBackingScale ?? window?.backingScaleFactor ?? 2
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         metalLayer.frame = layer?.bounds ?? bounds
@@ -353,12 +355,23 @@ final class FrameView: NSView {
         guard let current, window?.isVisible == true, window?.alphaValue ?? 0 > 0,
               bounds.width > 0, bounds.height > 0 else { return }
         let filtering = enhanced && (enhancement.contrast > 0 || enhancement.sharpness > 0)
-        if let captureSurface, !filtering, onFirstFrameRendered == nil {
+        if let captureSurface, !filtering {
             if metalLayer != nil {
                 frameGeneration += 1
                 releaseMetal()
             }
-            layer?.contents = captureSurface
+            if onFirstFrameRendered != nil {
+                let generation = frameGeneration
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                CATransaction.setCompletionBlock { [weak self] in
+                    Task { @MainActor in self?.notifyRenderedFrame(generation) }
+                }
+                layer?.contents = captureSurface
+                CATransaction.commit()
+            } else {
+                layer?.contents = captureSurface
+            }
             return
         }
         let renderer = self.renderer ?? FrameRenderer.shared()
@@ -413,20 +426,26 @@ final class FrameView: NSView {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 if !completed {
-                    if self.frameGeneration == generation { self.renderFailure = failure }
+                    if self.frameGeneration == generation {
+                        self.renderFailure = failure
+                        self.onRenderFailure?()
+                    }
                     Self.log.error("Frame rendering failed: \(failure, privacy: .public)")
                     return
                 }
-                if notifyFirstFrame, self.frameGeneration == generation {
-                    let callback = self.onFirstFrameRendered
-                    self.onFirstFrameRendered = nil
-                    callback?()
-                }
+                if notifyFirstFrame { self.notifyRenderedFrame(generation) }
                 if self.renderPending { self.render() }
             }
         }
         command.present(drawable)
         command.commit()
+    }
+
+    private func notifyRenderedFrame(_ generation: Int) {
+        guard frameGeneration == generation else { return }
+        let callback = onFirstFrameRendered
+        onFirstFrameRendered = nil
+        callback?()
     }
 }
 #endif

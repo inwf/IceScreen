@@ -430,6 +430,7 @@ enum PanelEventChecks {
             precondition(controller.window!.title == (language == .english ? "IceScreen Settings" : "IceScreen 设置"))
             precondition(model.hotkeys.shortcut == expectedPreferences.shortcut)
         }
+        checkSettingsPageTransitions(controller, store: store)
         let retainedSample = AppearanceSample.image(dark: false, language: .english)
         AppearanceSample.clearCache()
         precondition(AppearanceSample.image(dark: false, language: .english) !== retainedSample,
@@ -445,6 +446,126 @@ enum PanelEventChecks {
         liveView.releaseFrame()
         panel.close()
         print("Passed native settings release, reopen cancellation, window and preview disposal, state restoration, shortcut persistence, bilingual titles, and shared rendering checks.")
+    }
+
+    @MainActor private static func checkSettingsPageTransitions(_ controller: SettingsWindowController, store: SettingsStore) {
+        let window = controller.window!
+        func markers(in view: NSView) -> [SettingsRowAnchor.Marker] {
+            if let marker = view as? SettingsRowAnchor.Marker { return [marker] }
+            return view.subviews.flatMap(markers(in:))
+        }
+        func anchor(_ page: SettingsPage) -> SettingsRowAnchor.Marker {
+            func find() -> SettingsRowAnchor.Marker? {
+                markers(in: window.contentView!).first { $0.page == page && $0.row?.window === window }
+            }
+            wait("Missing a real settings sidebar row for \(page).") { find() != nil }
+            return find()!
+        }
+        func table(for marker: NSView) -> NSTableView {
+            var ancestor = marker.superview
+            while let view = ancestor {
+                if let table = view as? NSTableView { return table }
+                ancestor = view.superview
+            }
+            preconditionFailure("The settings sidebar must use the native selection and keyboard handler.")
+        }
+        func choose(_ page: SettingsPage) {
+            let marker = anchor(page)
+            let list = table(for: marker)
+            let index = list.row(for: marker)
+            precondition(index >= 0)
+            list.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            wait("Selecting a native row must update the settings page.") { controller.state.selection == page }
+        }
+        func selectionAnimation(_ row: NSTableRowView) -> CAKeyframeAnimation? {
+            row.layer?.animation(forKey: "IceScreen.settings.selection") as? CAKeyframeAnimation
+        }
+
+        let pointer = SettingsPageMotion(keyboard: false, reduceMotion: false)
+        let keyboard = SettingsPageMotion(keyboard: true, reduceMotion: false)
+        let reduced = SettingsPageMotion(keyboard: false, reduceMotion: true)
+        precondition(keyboard.duration < pointer.duration && reduced.duration == 0.15)
+        precondition(pointer.fade(entering: true).delay == pointer.duration / 2 && reduced.fade(entering: true).delay == 0)
+        precondition(pointer.fade(entering: false).duration == pointer.duration * 0.30)
+        choose(.general)
+        let first = anchor(.general)
+        let last = anchor(.about)
+        let list = table(for: first)
+        let origin = first.row!, destination = last.row!
+        let from = list.convert(origin.bounds, from: origin), to = list.convert(destination.bounds, from: destination)
+        precondition(SettingsPageMotion.selectionFrame(from: from, to: to, at: 0) == from)
+        precondition(SettingsPageMotion.selectionFrame(from: from, to: to, at: 1) == to)
+        let middle = SettingsPageMotion.selectionFrame(from: from, to: to, at: 0.5)
+        precondition(middle.midY > min(from.midY, to.midY) && middle.midY < max(from.midY, to.midY))
+        precondition(middle.height > min(from.height, to.height))
+        let motion = first.sidebar!
+        motion.stop()
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            // Step the real layer clock. First-frame and interruption checks
+            // must not depend on the WindowServer or a busy runner's frame rate.
+            let clock = list.layer!
+            let speed = clock.speed, offset = clock.timeOffset
+            let now = clock.convertTime(CACurrentMediaTime(), from: nil)
+            clock.speed = 0
+            clock.timeOffset = now
+            defer { motion.stop(); clock.timeOffset = offset; clock.speed = speed }
+            choose(.about)
+            guard let leg = selectionAnimation(destination) else { preconditionFailure("Missing native row animation.") }
+            precondition(list.convert(destination.bounds, from: destination) == to && list.selectedRow == list.row(for: last),
+                         "Animation must leave target geometry and selection at their real coordinates.")
+            func inList(_ frame: CGRect, of row: NSTableRowView) -> CGRect {
+                let layer = row.layer!
+                return list.convert(row.convertFromLayer(layer.convert(frame, from: layer.superlayer)), from: row)
+            }
+            func firstFrame(_ row: NSTableRowView, _ animation: CAKeyframeAnimation) -> CGRect {
+                let layer = row.layer!, sample = CALayer()
+                sample.bounds = layer.bounds
+                sample.anchorPoint = layer.anchorPoint
+                sample.position = layer.position
+                sample.transform = (animation.values!.first as! NSValue).caTransform3DValue
+                return inList(sample.frame, of: row)
+            }
+            func coincides(_ a: CGRect, _ b: CGRect) -> Bool {
+                [a.minX - b.minX, a.minY - b.minY, a.maxX - b.maxX, a.maxY - b.maxY]
+                    .allSatisfy { abs($0) * window.backingScaleFactor < 1 }
+            }
+            precondition(coincides(firstFrame(destination, leg), from), "The first frame must match the real source row.")
+            CATransaction.flush()
+            clock.timeOffset = now + leg.duration * 0.5
+            CATransaction.flush()
+            wait("The native selection must reach its intervening presentation frame.") {
+                guard let visible = destination.layer?.presentation() else { return false }
+                return coincides(inList(visible.frame, of: destination), middle)
+            }
+            let interrupted = inList(destination.layer!.presentation()!.frame, of: destination)
+            choose(.general)
+            guard let returning = selectionAnimation(origin) else { preconditionFailure("Missing return from the current frame.") }
+            precondition(coincides(firstFrame(origin, returning), interrupted) && selectionAnimation(destination) == nil,
+                         "Reversing must take over the existing motion with one moving row.")
+        } else {
+            choose(.about)
+        }
+        choose(.general)
+        motion.move(from: .about, to: .general, motion: reduced)
+        precondition(selectionAnimation(origin) == nil && selectionAnimation(destination) == nil)
+        precondition(window.makeFirstResponder(list))
+        let down = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+                                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                    context: nil, characters: "\u{f701}", charactersIgnoringModifiers: "\u{f701}",
+                                    isARepeat: false, keyCode: 125)!
+        NSApp.sendEvent(down)
+        wait("Down Arrow must navigate from General to Shortcuts.") { controller.state.selection == .keyboard }
+        NSApp.sendEvent(down)
+        wait("The sidebar must retain arrow navigation during the transition.") { controller.state.selection == .floatingWindows }
+        for language in [AppLanguage.chinese, .english] {
+            store.value.language = language
+            processWindowEvents(for: 0.05)
+            let selected = anchor(.floatingWindows)
+            let rebuilt = table(for: selected)
+            precondition(controller.state.selection == .floatingWindows && rebuilt.selectedRow == rebuilt.row(for: selected))
+            precondition(selectionAnimation(selected.row!) == nil, "A language rebuild must settle the native highlight.")
+        }
+        print("Passed settings first/last row geometry, immediate selection, interrupted navigation, reduced motion, keyboard repeats, and bilingual sidebar checks.")
     }
 
     @MainActor private static func checkAppearancePreview(in screen: NSRect) {

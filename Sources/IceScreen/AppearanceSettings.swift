@@ -9,6 +9,7 @@ struct AppearanceSettings: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var images: AppearanceImageStore
     @Binding var showOriginal: Bool
+    let readingPage: AccessibilityFocusState<SettingsPage?>.Binding
     @State private var showImagePicker = false
     @State private var previewMode: AppearancePreviewMode?
     @State private var heldMode: AppearancePreviewMode?
@@ -21,6 +22,7 @@ struct AppearanceSettings: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(L10n.text("即时预览", "Live preview")).font(.headline)
+                        .accessibilityFocused(readingPage, equals: .appearance)
                     Spacer()
                     if images.isLoading { ProgressView().controlSize(.small) }
                     Button(L10n.text("选择图片…", "Choose image…")) { showImagePicker = true }

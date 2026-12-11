@@ -1,35 +1,6 @@
-import Foundation
-
-struct SettingsPageMotion {
-    let keyboard: Bool
-    let reduceMotion: Bool
-    var sidebarDuration: TimeInterval { reduceMotion ? 0.15 : (keyboard ? 0.19 : 0.28) }
-
-    // The leading edge leaves first and the trailing edge arrives last. Cap the
-    // stretch even when jumping across all seven rows, including the section gap.
-    static func selectionFrame(from start: CGRect, to end: CGRect, at progress: CGFloat) -> CGRect {
-        if progress <= 0 || start == end { return start }
-        if progress >= 1 { return end }
-        func ease(_ value: CGFloat) -> CGFloat {
-            let t = min(1, max(0, value))
-            return t * t * (3 - 2 * t)
-        }
-        let leading = ease(progress / 0.85)
-        let trailing = ease((progress - 0.15) / 0.85)
-        let travel = (leading + trailing) / 2
-        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * travel }
-        let restingHeight = mix(start.height, end.height)
-        let stretch = min(abs(end.midY - start.midY), restingHeight * 2) * (leading - trailing)
-        let pulse = sin(.pi * progress)
-        let height = (restingHeight + stretch) * (1 - 0.15 * pulse * pulse)
-        let width = mix(start.width, end.width)
-        return CGRect(x: mix(start.midX, end.midX) - width / 2,
-                      y: mix(start.midY, end.midY) - height / 2, width: width, height: height)
-    }
-}
-
 #if os(macOS)
 import AppKit
+import IceCore
 import QuartzCore
 import SwiftUI
 
@@ -96,6 +67,7 @@ final class SettingsSidebarMotion: ObservableObject {
     private struct Anchor { weak var marker: SettingsRowAnchor.Marker? }
     private var anchors: [SettingsPage: Anchor] = [:]
     private var flight: Flight?
+    private var arrows = SettingsArrowSequence()
     private static let animationKey = "IceScreen.settings.selection"
 
     func register(_ marker: SettingsRowAnchor.Marker, for page: SettingsPage) {
@@ -111,11 +83,23 @@ final class SettingsSidebarMotion: ObservableObject {
         if flight?.row === row || flight?.source === row { stop() }
     }
 
+    func navigationMotion(for event: NSEvent?, reduceMotion: Bool) -> SettingsPageMotion {
+        let keyboard = event?.type == .keyDown || event?.type == .keyUp
+        let arrow = event.flatMap { e in e.type == .keyDown && (e.keyCode == 125 || e.keyCode == 126) ? e : nil }
+        let interval = arrows.interval(at: arrow?.timestamp, systemRepeat: arrow?.isARepeat == true ? NSEvent.keyRepeatInterval : nil)
+        return SettingsPageMotion(keyboard: keyboard, reduceMotion: reduceMotion, arrowInterval: interval)
+    }
+
     func stop(in window: NSWindow) {
-        if flight?.row.window === window { stop() }
+        if anchors.values.contains(where: { $0.marker?.window === window }) { stop() }
     }
 
     func stop() {
+        arrows = SettingsArrowSequence()
+        stopFlight()
+    }
+
+    private func stopFlight() {
         guard let flight else { return }
         self.flight = nil
         CATransaction.begin()
@@ -130,8 +114,8 @@ final class SettingsSidebarMotion: ObservableObject {
     }
 
     func move(from oldPage: SettingsPage, to newPage: SettingsPage, motion: SettingsPageMotion) {
-        let displayed = flight?.visibleScreenRect()
-        stop()
+        let displayed = flight?.presentationSample()
+        stopFlight()
         guard !motion.reduceMotion, let source = anchors[oldPage]?.marker?.row,
               let marker = anchors[newPage]?.marker, let row = marker.row, source !== row,
               let window = row.window, window.isVisible, source.window === window,
@@ -156,26 +140,30 @@ final class SettingsSidebarMotion: ObservableObject {
         }
         let layers = views.compactMap(\.layer)
         guard layers.count == views.count, let layer = layers.first, let reference = layer.superlayer else { return }
-        let screenRect = displayed ?? window.convertToScreen(source.convert(source.bounds, to: nil))
-        let local = row.convertToLayer(row.convert(window.convertFromScreen(screenRect), from: nil))
-        let start = layer.convert(local, to: reference)
+        func layerRect(_ screen: CGRect) -> CGRect {
+            let local = row.convertToLayer(row.convert(window.convertFromScreen(screen), from: nil))
+            return layer.convert(local, to: reference)
+        }
+        let screenRect = displayed?.rect ?? window.convertToScreen(source.convert(source.bounds, to: nil))
+        let start = layerRect(screenRect)
         let end = layer.convert(layer.bounds, to: reference)
         guard !start.isEmpty, !end.isEmpty, start != end else { return }
+        let velocity = displayed?.velocity.map { layerRect(screenRect.offsetBy(dx: 0, dy: $0)).midY - start.midY }
+        let frames = motion.frames(from: start, to: end, velocity: velocity)
         let flight = Flight(source: source, row: row, layers: layers, temporaryBacking: temporaryBacking,
-                            start: start, end: end)
+                            frames: frames, duration: motion.sidebarDuration)
         self.flight = flight
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock { [weak self, weak flight] in
             Task { @MainActor in
-                if let flight, self?.flight === flight { self?.stop() }
+                if let flight, self?.flight === flight { self?.stopFlight() }
             }
         }
         source.selectionHighlightStyle = .none
         row.clipsToBounds = false
         layer.masksToBounds = false
         layer.zPosition = flight.zPosition - 1 // Let other rows' labels draw over the travelling highlight.
-        let frames = (0...32).map { SettingsPageMotion.selectionFrame(from: start, to: end, at: CGFloat($0) / 32) }
         for moving in flight.layers {
             let anchor = reference.convert(moving.position, from: moving.superlayer)
             let animation = CAKeyframeAnimation(keyPath: "transform")
@@ -191,7 +179,7 @@ final class SettingsSidebarMotion: ObservableObject {
                 transform.m42 = point.y - moving.position.y
                 return NSValue(caTransform3D: CATransform3DConcat(moving.transform, transform))
             }
-            animation.duration = motion.sidebarDuration
+            animation.duration = flight.duration
             // Leave beginTime at zero so both layers start at transaction commit,
             // after SwiftUI has mounted the destination page.
             animation.timingFunction = CAMediaTimingFunction(name: .linear)
@@ -205,40 +193,48 @@ final class SettingsSidebarMotion: ObservableObject {
         let row: NSTableRowView
         let layers: [CALayer]
         let temporaryBacking: [NSView]
-        let start: CGRect
-        let end: CGRect
+        let frames: [CGRect]
+        let duration: TimeInterval
         let sourceStyle: NSTableView.SelectionHighlightStyle
         let clipped: Bool
         let masked: Bool
         let zPosition: CGFloat
 
         init(source: NSTableRowView, row: NSTableRowView, layers: [CALayer], temporaryBacking: [NSView],
-             start: CGRect, end: CGRect) {
+             frames: [CGRect], duration: TimeInterval) {
             self.source = source
             self.row = row
             self.layers = layers
             self.temporaryBacking = temporaryBacking
-            self.start = start
-            self.end = end
+            self.frames = frames
+            self.duration = duration
             sourceStyle = source.selectionHighlightStyle
             clipped = row.clipsToBounds
             masked = layers[0].masksToBounds
             zPosition = layers[0].zPosition
         }
 
-        func visibleScreenRect() -> CGRect? {
+        func presentationSample() -> (rect: CGRect, velocity: CGFloat?)? {
             let layer = layers[0]
             guard let reference = layer.superlayer, let window = row.window else { return nil }
-            let rect: CGRect
-            if let visible = layer.presentation(),
-               visible.frame != end || visible.animation(forKey: SettingsSidebarMotion.animationKey) != nil {
-                rect = visible.frame
-            } else {
-                // A second selection can arrive before the first commit has presented a frame.
-                rect = layer.animation(forKey: SettingsSidebarMotion.animationKey) == nil ? end : start
+            func screenRect(_ rect: CGRect) -> CGRect {
+                let local = row.convertFromLayer(layer.convert(rect, from: reference))
+                return window.convertToScreen(row.convert(local, to: nil))
             }
-            let local = row.convertFromLayer(layer.convert(rect, from: reference))
-            return window.convertToScreen(row.convert(local, to: nil))
+            let start = frames[0], end = frames[frames.count - 1]
+            guard let visible = layer.presentation(),
+                  visible.frame != end || visible.animation(forKey: SettingsSidebarMotion.animationKey) != nil else {
+                // A second selection can arrive before the first commit has presented a frame.
+                return (screenRect(layer.animation(forKey: SettingsSidebarMotion.animationKey) == nil ? end : start), nil)
+            }
+            let rect = screenRect(visible.frame)
+            let y = visible.frame.midY
+            guard y != start.midY, y != end.midY, let next = frames.indices.dropFirst().first(where: {
+                end.midY > start.midY ? frames[$0].midY >= y : frames[$0].midY <= y
+            }) else { return (rect, nil) }
+            // CA linearly interpolates adjacent samples in the row's coordinate space.
+            let step = screenRect(frames[next]).midY - screenRect(frames[next - 1]).midY
+            return (rect, step * CGFloat(frames.count - 1) / duration)
         }
     }
 }

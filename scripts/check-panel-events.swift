@@ -484,6 +484,18 @@ enum PanelEventChecks {
         func selectionAnimation(_ row: NSTableRowView) -> CAKeyframeAnimation? {
             row.layer?.animation(forKey: "IceScreen.settings.selection") as? CAKeyframeAnimation
         }
+        func sendArrow(down: Bool, repeating: Bool = false, at timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+            let characters = down ? "\u{f701}" : "\u{f700}"
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+                                         timestamp: timestamp, windowNumber: window.windowNumber, context: nil,
+                                         characters: characters, charactersIgnoringModifiers: characters,
+                                         isARepeat: repeating, keyCode: down ? 125 : 126)!
+            NSApp.postEvent(event, atStart: true)
+            guard let next = NSApp.nextEvent(matching: .keyDown, until: Date(timeIntervalSinceNow: 1), inMode: .default, dequeue: true) else {
+                preconditionFailure("The settings window must receive the posted arrow key.")
+            }
+            NSApp.sendEvent(next)
+        }
 
         let pointer = SettingsPageMotion(keyboard: false, reduceMotion: false)
         let keyboard = SettingsPageMotion(keyboard: true, reduceMotion: false)
@@ -524,19 +536,19 @@ enum PanelEventChecks {
                 let layer = row.layer!
                 return list.convert(row.convertFromLayer(layer.convert(frame, from: layer.superlayer)), from: row)
             }
-            func firstFrame(_ row: NSTableRowView, _ animation: CAKeyframeAnimation) -> CGRect {
+            func keyframe(_ row: NSTableRowView, _ animation: CAKeyframeAnimation, at index: Int = 0) -> CGRect {
                 let layer = row.layer!, sample = CALayer()
                 sample.bounds = layer.bounds
                 sample.anchorPoint = layer.anchorPoint
                 sample.position = layer.position
-                sample.transform = (animation.values!.first as! NSValue).caTransform3DValue
+                sample.transform = (animation.values![index] as! NSValue).caTransform3DValue
                 return inList(sample.frame, of: row)
             }
             func coincides(_ a: CGRect, _ b: CGRect) -> Bool {
                 [a.minX - b.minX, a.minY - b.minY, a.maxX - b.maxX, a.maxY - b.maxY]
                     .allSatisfy { abs($0) * window.backingScaleFactor < 1 }
             }
-            precondition(coincides(firstFrame(destination, leg), from), "The first frame must match the real source row.")
+            precondition(coincides(keyframe(destination, leg), from), "The first frame must match the real source row.")
             CATransaction.flush()
             clock.timeOffset = now + leg.duration * 0.5
             CATransaction.flush()
@@ -547,7 +559,7 @@ enum PanelEventChecks {
             let interrupted = inList(destination.layer!.presentation()!.frame, of: destination)
             choose(.general)
             guard let returning = selectionAnimation(origin) else { preconditionFailure("Missing return from the current frame.") }
-            precondition(coincides(firstFrame(origin, returning), interrupted) && selectionAnimation(destination) == nil,
+            precondition(coincides(keyframe(origin, returning), interrupted) && selectionAnimation(destination) == nil,
                          "Reversing must take over the existing motion with one moving row.")
             motion.stop()
             AppearanceSample.clearCache()
@@ -560,7 +572,7 @@ enum PanelEventChecks {
                 return CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID()
             }
             guard let arrival = selectionAnimation(appearance) else { preconditionFailure("Appearance lost its sidebar transition.") }
-            precondition(coincides(firstFrame(appearance, arrival), from))
+            precondition(coincides(keyframe(appearance, arrival), from))
             CATransaction.flush()
             clock.timeOffset = appearanceStart + arrival.duration * 0.5
             CATransaction.flush()
@@ -570,7 +582,44 @@ enum PanelEventChecks {
                 return coincides(inList(visible.frame, of: appearance), halfway)
             }
             choose(.general)
-            precondition(coincides(firstFrame(origin, selectionAnimation(origin)!), halfway))
+            precondition(coincides(keyframe(origin, selectionAnimation(origin)!), halfway))
+
+            motion.stop()
+            CATransaction.flush()
+            precondition(window.makeFirstResponder(list))
+            var shown = from
+            var timestamp = ProcessInfo.processInfo.systemUptime
+            for down in [true, false] {
+                let pages = down ? SettingsPage.allCases : Array(SettingsPage.allCases.reversed())
+                for (index, page) in pages.dropFirst().enumerated() {
+                    timestamp += 0.04
+                    sendArrow(down: down, repeating: !down && index > 0, at: timestamp)
+                    wait("An arrow must select the next real page immediately.") { controller.state.selection == page }
+                    let row = anchor(page).row!
+                    let target = list.convert(row.bounds, from: row)
+                    guard let leg = selectionAnimation(row) else {
+                        precondition(coincides(shown, target), "Only a highlight already at its target can settle immediately.")
+                        shown = target
+                        continue
+                    }
+                    let firstStep = down && index == 0
+                    precondition(abs(leg.duration - (firstStep ? 0.19 : 0.06)) < 0.0001)
+                    precondition(coincides(keyframe(row, leg), shown), "Repeated arrows must take over the visible highlight.")
+                    let mid = keyframe(row, leg, at: (leg.values!.count - 1) / 2)
+                    if !firstStep {
+                        precondition(mid.height <= max(shown.height, target.height) + 0.01)
+                        precondition(mid.midY >= min(shown.midY, target.midY) - 0.01 && mid.midY <= max(shown.midY, target.midY) + 0.01)
+                    }
+                    CATransaction.flush()
+                    clock.timeOffset += leg.duration / 2
+                    CATransaction.flush()
+                    wait("The retargeted highlight must actually reach the sampled frame.") {
+                        guard let visible = row.layer?.presentation() else { return false }
+                        return coincides(inList(visible.frame, of: row), mid)
+                    }
+                    shown = inList(row.layer!.presentation()!.frame, of: row)
+                }
+            }
         } else {
             choose(.about)
         }
@@ -582,13 +631,9 @@ enum PanelEventChecks {
         motion.move(from: .about, to: .general, motion: reduced)
         precondition(selectionAnimation(origin) == nil && selectionAnimation(destination) == nil)
         precondition(window.makeFirstResponder(list))
-        let down = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
-                                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                    context: nil, characters: "\u{f701}", charactersIgnoringModifiers: "\u{f701}",
-                                    isARepeat: false, keyCode: 125)!
-        NSApp.sendEvent(down)
+        sendArrow(down: true)
         wait("Down Arrow must navigate from General to Shortcuts.") { controller.state.selection == .keyboard }
-        NSApp.sendEvent(down)
+        sendArrow(down: true)
         wait("The sidebar must retain arrow navigation during the transition.") { controller.state.selection == .floatingWindows }
         for language in [AppLanguage.chinese, .english] {
             store.value.language = language
@@ -599,7 +644,7 @@ enum PanelEventChecks {
             precondition(selectionAnimation(selected.row!) == nil, "A language rebuild must settle the native highlight.")
         }
         precondition(window.makeFirstResponder(table(for: anchor(.floatingWindows))))
-        NSApp.sendEvent(down)
+        sendArrow(down: true)
         wait("Down Arrow must reopen Appearance.") { controller.state.selection == .appearance }
         let appearanceControl = renderedAXFrame(in: window.contentView!, identifier: "appearance.default.cornerRadius")
         precondition(window.frame.intersects(appearanceControl))

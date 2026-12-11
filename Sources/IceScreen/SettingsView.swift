@@ -102,8 +102,7 @@ struct SettingsView: View {
         }
         let window = NSApp.keyWindow
         (window?.firstResponder as? ShortcutButton)?.finishRecording()
-        let event = NSApp.currentEvent?.type
-        let motion = SettingsPageMotion(keyboard: event == .keyDown || event == .keyUp, reduceMotion: reduceMotion)
+        let motion = sidebar.navigationMotion(for: NSApp.currentEvent, reduceMotion: reduceMotion)
         sidebar.move(from: previous, to: next, motion: motion)
         var transaction = Transaction()
         transaction[SettingsNavigationMotion.self] = motion

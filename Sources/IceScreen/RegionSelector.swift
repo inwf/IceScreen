@@ -21,7 +21,7 @@ final class RegionSelector {
         cancel()
         self.completion = completion
         let desktopTop = NSScreen.screens.first?.frame.maxY ?? 0
-        let screenFrame = CGRect(x: frame.minX, y: desktopTop - frame.maxY, width: frame.width, height: frame.height)
+        let screenFrame = Viewport.full.screenRect(in: frame, desktopTop: desktopTop)
         let panel = SelectionPanel(contentRect: screenFrame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .screenSaver
         panel.backgroundColor = .clear
@@ -61,7 +61,7 @@ final class RegionSurface: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     var onSelection: ((CGRect?) -> Void)?
-    let outline = CALayer()
+    let outline = CaptureSelectionStyle.makeOutline()
     private var start: CGPoint?
     private var selection: CGRect? {
         didSet {
@@ -80,8 +80,6 @@ final class RegionSurface: NSView {
         super.init(frame: frame)
         wantsLayer = true
         outline.isHidden = true
-        outline.borderColor = CaptureSelectionStyle.color.cgColor
-        outline.borderWidth = 2
         layer?.addSublayer(outline)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }

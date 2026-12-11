@@ -292,7 +292,8 @@ final class ApplicationModel: ObservableObject {
                     ? try await SmartRegionCapture.detect(source: source, at: point)
                     : Viewport(rect: CGRect(x: x - 0.125, y: y - 0.125, width: 0.25, height: 0.25))
                 guard !Task.isCancelled, generation == captureGeneration || settings.value.multiWindow else { return }
-                start(source, viewport: viewport, intent: .region)
+                let transition = RegionCaptureTransition(quickCapture: viewport, in: source.frame)
+                start(source, viewport: viewport, intent: .region, transition: transition)
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }

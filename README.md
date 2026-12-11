@@ -104,7 +104,7 @@ If pressing `fn` also opens the emoji picker or dictation, set **System Settings
 | Quick region capture | Hold `fn` and double-click | The image, video, table, or text area under the pointer, with symmetric black or white bars trimmed off |
 | Menu bar | IceScreen icon | **Capture current window** and **Capture region** |
 
-When you release a dragged selection, you can use the source window immediately. The outline stays in place until the selected area’s first frame is ready, then the image moves into the floating panel. With **Reduce motion** enabled, the panel fades in at its destination.
+After dragging to select a region, you can use the source window as soon as you release the mouse. If you double-click with your quick capture modifiers, an outline marks the captured area. In both cases the outline stays in place until the first live frame is ready, then the image moves into the floating panel. With **Reduce motion** enabled, the panel fades in at its destination.
 
 Quick region capture combines the element under the pointer with rectangle detection on a single screenshot. With **Detect content boundaries during quick capture** turned off under **Settings → Panels**, it zooms into the area around the pointer instead. While you hold the quick capture modifiers, a single click reaches the app after the system double-click interval and drags pass through immediately.
 

@@ -71,6 +71,13 @@ public struct Viewport: Equatable, Sendable {
                width: rect.width * size.width, height: rect.height * size.height)
     }
 
+    /// Convert a crop in a top-left-origin capture window to AppKit desktop points.
+    public func screenRect(in sourceFrame: CGRect, desktopTop: CGFloat) -> CGRect {
+        let crop = sourceRect(in: sourceFrame.size)
+        return CGRect(x: sourceFrame.minX + crop.minX, y: desktopTop - sourceFrame.minY - crop.maxY,
+                      width: crop.width, height: crop.height)
+    }
+
     public static func initial(anchor: ZoomAnchor, factor: Double) -> Viewport {
         full.zoomed(by: factor, around: anchor.point)
     }

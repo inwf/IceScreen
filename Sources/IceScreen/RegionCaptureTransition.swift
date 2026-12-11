@@ -26,6 +26,7 @@ struct RegionRectMapping {
 
 #if os(macOS)
 import AppKit
+import IceCore
 import QuartzCore
 
 @MainActor
@@ -44,6 +45,12 @@ final class RegionCaptureTransition {
     private(set) var isRevealed = false
     private(set) var isFinished = false
     private static let curve = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
+
+    convenience init?(quickCapture viewport: Viewport, in sourceFrame: CGRect) {
+        guard let primary = NSScreen.screens.first, !sourceFrame.isEmpty else { return nil }
+        let rect = viewport.screenRect(in: sourceFrame, desktopTop: primary.frame.maxY)
+        self.init(selection: rect, crop: rect, outline: CaptureSelectionStyle.makeOutline())
+    }
 
     init(selection: CGRect, crop: CGRect, outline: CALayer, reduceMotion: Bool? = nil) {
         self.selection = selection

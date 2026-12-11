@@ -5,14 +5,14 @@
 ### Changed
 
 - The settings sidebar highlight follows your selection, including when you reverse direction. The new detail page starts appearing as soon as you select a category. With Reduce Motion enabled, pages fade in place.
-- After you drag to capture a region, its first live frame moves from the selection into the floating panel. With Reduce Motion enabled, the panel fades in where it will stay.
+- When you drag to select a region or double-click with your quick capture modifiers, the first live frame moves from the captured area into the floating panel. With Reduce Motion enabled, the panel fades in where it will stay.
 
 ---
 
 ### 变更
 
 - 设置侧栏的高亮会随选择移动，中途反向选择时会随之折返。选中分类时，右侧的新页面立即开始淡入。开启系统「减弱动态效果」后，页面在原位淡入淡出。
-- 拖动框选捕获区域后，第一帧实时画面会从选框移入浮窗。开启系统「减弱动态效果」后，浮窗在目标位置淡入。
+- 拖动框选或按住快速捕获修饰键双击后，第一帧实时画面会从实际捕获区域移入浮窗。开启系统「减弱动态效果」后，浮窗在目标位置淡入。
 
 ## 1.2.16 — 2026-12-07
 

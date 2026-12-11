@@ -931,7 +931,13 @@ enum PanelEventChecks {
         precondition(finished == 1 && view.superview === surface && !opening.window.isVisible
                      && target.convertToScreen(view.convert(view.bounds, to: nil)) == destination)
 
-        let interrupted = RegionCaptureTransition(selection: selected, crop: selected, outline: CALayer())
+        let quickCrop = Viewport(rect: CGRect(x: 0.125, y: 0.25, width: 0.5, height: 0.375))
+        guard let interrupted = RegionCaptureTransition(quickCapture: quickCrop, in: sourceFrame) else {
+            preconditionFailure("A quick capture on a visible screen must create a region transition.")
+        }
+        let quickStart = CGRect(x: source.minX + 40, y: source.minY + 72, width: 160, height: 72)
+        precondition(interrupted.window.frame == quickStart.insetBy(dx: -2, dy: -2) && interrupted.window.ignoresMouseEvents,
+                     "Quick capture must begin at the detected area and preserve pointer input.")
         interrupted.attach(to: surface) {}
         view.displayCapture(pixels)
         wait("The next selection must be interruptible during its flight.") { interrupted.isRevealed }
@@ -958,7 +964,7 @@ enum PanelEventChecks {
                                       charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
         partial.keyDown(with: escape)
         precondition(cancelled && !selector.isPresented && !second.isVisible)
-        print("Passed region selection release, crop mapping, stale-frame rejection, live-view handoff, cancellation and reduced-motion checks.")
+        print("Passed region selection release, quick capture origin, crop mapping, stale-frame rejection, live-view handoff, cancellation and reduced-motion checks.")
     }
 
     @MainActor private static func checkCaptureDetection() {

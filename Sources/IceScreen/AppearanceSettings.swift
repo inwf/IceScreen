@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import CoreVideo
+import CoreImage
 import IceCore
 import UniformTypeIdentifiers
 
@@ -88,6 +89,7 @@ struct AppearanceSettings: View {
                 }
             }.formStyle(.grouped)
         }
+        .compositingGroup()
         .fileImporter(isPresented: $showImagePicker, allowedContentTypes: [.image]) { result in
             switch result {
             case .success(let url): images.load(url)
@@ -274,15 +276,14 @@ final class AppearancePreviewView: NSView {
         self.preferences = preferences
         self.mode = mode
         if appearanceChanged { needsDisplay = true }
+        surface.applyAppearance(preferences, enhanced: preferences.enhanceContrast && !original)
         if sample == nil || imageID != image?.id || (image == nil && appearanceChanged) {
-            surface.frameView.releaseFrame()
             imageID = image?.id
             sample = image?.pixels ?? AppearanceSample.image(dark: dark, language: preferences.language)
             surface.frameView.layer?.isOpaque = image == nil
-            if let sample { surface.frameView.display(sample) }
+            if let sample { surface.frameView.displayStill(sample) }
             needsLayout = true
         }
-        surface.applyAppearance(preferences, enhanced: preferences.enhanceContrast && !original)
         if surface.clickToFocus != preferences.clickToFocus { surface.clickToFocus = preferences.clickToFocus }
         if surface.previewEnabled != preferences.quickLook { surface.previewEnabled = preferences.quickLook }
         if surface.triggerLabel != preferences.triggerModifier.display { surface.triggerLabel = preferences.triggerModifier.display }
@@ -425,6 +426,56 @@ final class AppearancePreviewView: NSView {
     }
 }
 
+/// The image in Settings changes on edits, resize, or import. Render it once
+/// per configuration without acquiring an on-screen Metal drawable during page layout.
+@MainActor
+final class AppearancePreviewFrame {
+    private struct Request: Equatable, Sendable {
+        let size: CGSize
+        let enhancement: FrameView.Enhancement
+    }
+
+    private actor Renderer {
+        let buffer: CVPixelBuffer
+        private lazy var source = CIImage(cvPixelBuffer: buffer)
+        private lazy var context = CIContext(options: [.cacheIntermediates: false])
+        init(_ buffer: CVPixelBuffer) { self.buffer = buffer }
+
+        func render(_ request: Request) -> CGImage? {
+            guard !Task.isCancelled else { return nil }
+            let image = request.enhancement.image(from: source, at: request.size)
+            return context.createCGImage(image, from: CGRect(origin: .zero, size: request.size), format: .BGRA8,
+                                         colorSpace: CGColorSpaceCreateDeviceRGB(), deferred: false)
+        }
+    }
+
+    private let renderer: Renderer
+    private var request: Request?
+    private var image: CGImage?
+    private var task: Task<Void, Never>?
+    init(_ buffer: CVPixelBuffer) { renderer = Renderer(buffer) }
+    deinit { task?.cancel() }
+
+    func render(at size: CGSize, enhancement: FrameView.Enhancement, deliver: @escaping (CGImage?) -> Void) {
+        let next = Request(size: size, enhancement: enhancement)
+        if request == next {
+            if let image { deliver(image) }
+            return
+        }
+        task?.cancel()
+        request = next
+        image = nil
+        task = Task { [weak self, renderer] in
+            let result = await renderer.render(next)
+            guard !Task.isCancelled, let self else { return }
+            self.task = nil
+            self.image = result
+            if result == nil { self.request = nil }
+            deliver(result)
+        }
+    }
+}
+
 @MainActor
 enum AppearanceSample {
     static var light: CVPixelBuffer { image(dark: false, language: L10n.language) }
@@ -442,17 +493,16 @@ enum AppearanceSample {
 
     private static func make(dark: Bool, language: AppLanguage) -> CVPixelBuffer {
         let width = 640, height = 360
-        var result: CVPixelBuffer?
-        let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
-                                        [kCVPixelBufferCGImageCompatibilityKey: true,
-                                         kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary, &result)
-        guard status == kCVReturnSuccess, let result else { fatalError("Cannot allocate appearance sample: \(status)") }
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let result = AppearanceImage.makeBuffer(width: width, height: height, colorSpace: colorSpace) else {
+            fatalError("Cannot allocate appearance sample.")
+        }
         let locked = CVPixelBufferLockBaseAddress(result, [])
         precondition(locked == kCVReturnSuccess)
         defer { CVPixelBufferUnlockBaseAddress(result, []) }
         guard let context = CGContext(data: CVPixelBufferGetBaseAddress(result), width: width, height: height,
                                       bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(result),
-                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      space: colorSpace,
                                       bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue) else {
             fatalError("Cannot create appearance sample drawing context.")
         }

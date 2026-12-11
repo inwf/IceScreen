@@ -266,15 +266,28 @@ private final class FrameRenderer {
 @MainActor
 final class FrameView: NSView {
     private static let log = Logger(subsystem: "org.icescreen.app", category: "FrameRenderer")
-    struct Enhancement: Equatable {
+    struct Enhancement: Equatable, Sendable {
         var enabled = false
         var contrast = Preferences().contrastStrength
         var sharpness = Preferences().sharpnessStrength
+
+        func image(from source: CIImage, at size: CGSize) -> CIImage {
+            var image = source
+            if enabled && contrast > 0 {
+                image = image.applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1 + 0.4 * contrast])
+            }
+            if enabled && sharpness > 0 {
+                image = image.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 1.3 * sharpness])
+            }
+            return image.transformed(by: CGAffineTransform(scaleX: size.width / image.extent.width,
+                                                           y: size.height / image.extent.height))
+        }
     }
     private var metalLayer: CAMetalLayer?
     private var renderer: FrameRenderer?
     private var captureSurface: IOSurfaceRef?
     private var current: CVPixelBuffer?
+    private var stillFrame: AppearancePreviewFrame?
     private let inFlight = DispatchSemaphore(value: 2)
     private var frameGeneration = 0
     private var renderPending = false
@@ -317,21 +330,35 @@ final class FrameView: NSView {
     // ScreenCaptureKit supplies the final crop and size. Core Animation can composite
     // a tagged BGRA surface directly, without a second set of Metal drawables.
     func displayCapture(_ buffer: CVPixelBuffer) {
-        captureSurface = nil
-        if CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
-           let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue(),
+        stillFrame = nil
+        displaySurface(buffer)
+    }
+
+    private func displaySurface(_ buffer: CVPixelBuffer) {
+        let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue()
+        if let surface, CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
            IOSurfaceCopyValue(surface, kIOSurfaceColorSpace) != nil || IOSurfaceCopyValue(surface, kIOSurfaceICCProfile) != nil {
             captureSurface = surface
-        }
+        } else { captureSurface = nil }
         current = buffer
         render()
     }
 
-    func display(_ buffer: CVPixelBuffer) { captureSurface = nil; current = buffer; render() }
+    func display(_ buffer: CVPixelBuffer) { stillFrame = nil; captureSurface = nil; current = buffer; render() }
+
+    func displayStill(_ buffer: CVPixelBuffer) {
+        frameGeneration += 1
+        releaseMetal()
+        renderFailure = nil
+        stillFrame = AppearancePreviewFrame(buffer)
+        displaySurface(buffer)
+    }
+
     func redraw() { render() }
     func releaseFrame() {
         frameGeneration += 1
         current = nil
+        stillFrame = nil
         captureSurface = nil
         layer?.contents = nil
         releaseMetal()
@@ -352,7 +379,7 @@ final class FrameView: NSView {
     }
 
     private func render() {
-        guard let current, window?.isVisible == true, window?.alphaValue ?? 0 > 0,
+        guard let current, let window, window.isVisible, window.alphaValue > 0,
               bounds.width > 0, bounds.height > 0 else { return }
         let filtering = enhanced && (enhancement.contrast > 0 || enhancement.sharpness > 0)
         if let captureSurface, !filtering {
@@ -360,17 +387,21 @@ final class FrameView: NSView {
                 frameGeneration += 1
                 releaseMetal()
             }
-            if onFirstFrameRendered != nil {
-                let generation = frameGeneration
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                CATransaction.setCompletionBlock { [weak self] in
-                    Task { @MainActor in self?.notifyRenderedFrame(generation) }
+            presentContents(captureSurface)
+            return
+        }
+        if let stillFrame {
+            let scale = window.backingScaleFactor
+            let size = CGSize(width: max(2, (bounds.width * scale).rounded()), height: max(2, (bounds.height * scale).rounded()))
+            stillFrame.render(at: size, enhancement: enhancement) { [weak self, enhancement] image in
+                guard let self, self.enhancement == enhancement, self.window?.isVisible == true else { return }
+                guard let image else {
+                    self.renderFailure = L10n.text("无法绘制外观预览。", "The appearance preview could not be rendered.")
+                    self.onRenderFailure?()
+                    return
                 }
-                layer?.contents = captureSurface
-                CATransaction.commit()
-            } else {
-                layer?.contents = captureSurface
+                self.renderFailure = nil
+                self.presentContents(image)
             }
             return
         }
@@ -404,16 +435,8 @@ final class FrameView: NSView {
             return
         }
         renderPending = false
-        var image = CIImage(cvPixelBuffer: current)
-        if enhanced && enhancement.contrast > 0 {
-            image = image.applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1 + 0.4 * enhancement.contrast])
-        }
-        if enhanced && enhancement.sharpness > 0 {
-            image = image.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 1.3 * enhancement.sharpness])
-        }
         let target = metalLayer.drawableSize
-        image = image.transformed(by: CGAffineTransform(scaleX: target.width / image.extent.width,
-                                                        y: target.height / image.extent.height))
+        let image = enhancement.image(from: CIImage(cvPixelBuffer: current), at: target)
         renderer.context.render(image, to: drawable.texture, commandBuffer: command,
                                 bounds: CGRect(origin: .zero, size: target), colorSpace: renderer.colorSpace)
         let semaphore = inFlight
@@ -439,6 +462,18 @@ final class FrameView: NSView {
         }
         command.present(drawable)
         command.commit()
+    }
+
+    private func presentContents(_ contents: AnyObject) {
+        guard onFirstFrameRendered != nil else { layer?.contents = contents; return }
+        let generation = frameGeneration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak self] in
+            Task { @MainActor in self?.notifyRenderedFrame(generation) }
+        }
+        layer?.contents = contents
+        CATransaction.commit()
     }
 
     private func notifyRenderedFrame(_ generation: Int) {

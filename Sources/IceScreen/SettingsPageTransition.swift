@@ -162,7 +162,7 @@ final class SettingsSidebarMotion: ObservableObject {
         let end = layer.convert(layer.bounds, to: reference)
         guard !start.isEmpty, !end.isEmpty, start != end else { return }
         let flight = Flight(source: source, row: row, layers: layers, temporaryBacking: temporaryBacking,
-                            start: start, end: end, duration: motion.sidebarDuration)
+                            start: start, end: end)
         self.flight = flight
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -192,7 +192,8 @@ final class SettingsSidebarMotion: ObservableObject {
                 return NSValue(caTransform3D: CATransform3DConcat(moving.transform, transform))
             }
             animation.duration = motion.sidebarDuration
-            animation.beginTime = moving.convertTime(flight.startedAt, from: nil)
+            // Leave beginTime at zero so both layers start at transaction commit,
+            // after SwiftUI has mounted the destination page.
             animation.timingFunction = CAMediaTimingFunction(name: .linear)
             moving.add(animation, forKey: Self.animationKey)
         }
@@ -206,22 +207,19 @@ final class SettingsSidebarMotion: ObservableObject {
         let temporaryBacking: [NSView]
         let start: CGRect
         let end: CGRect
-        let duration: TimeInterval
-        let startedAt = CACurrentMediaTime()
         let sourceStyle: NSTableView.SelectionHighlightStyle
         let clipped: Bool
         let masked: Bool
         let zPosition: CGFloat
 
         init(source: NSTableRowView, row: NSTableRowView, layers: [CALayer], temporaryBacking: [NSView],
-             start: CGRect, end: CGRect, duration: TimeInterval) {
+             start: CGRect, end: CGRect) {
             self.source = source
             self.row = row
             self.layers = layers
             self.temporaryBacking = temporaryBacking
             self.start = start
             self.end = end
-            self.duration = duration
             sourceStyle = source.selectionHighlightStyle
             clipped = row.clipsToBounds
             masked = layers[0].masksToBounds
@@ -232,10 +230,12 @@ final class SettingsSidebarMotion: ObservableObject {
             let layer = layers[0]
             guard let reference = layer.superlayer, let window = row.window else { return nil }
             let rect: CGRect
-            if let visible = layer.presentation(), visible.frame != end {
+            if let visible = layer.presentation(),
+               visible.frame != end || visible.animation(forKey: SettingsSidebarMotion.animationKey) != nil {
                 rect = visible.frame
             } else {
-                rect = SettingsPageMotion.selectionFrame(from: start, to: end, at: (CACurrentMediaTime() - startedAt) / duration)
+                // A second selection can arrive before the first commit has presented a frame.
+                rect = layer.animation(forKey: SettingsSidebarMotion.animationKey) == nil ? end : start
             }
             let local = row.convertFromLayer(layer.convert(rect, from: reference))
             return window.convertToScreen(row.convert(local, to: nil))

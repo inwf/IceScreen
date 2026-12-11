@@ -3,12 +3,27 @@ import Foundation
 import SwiftUI
 import ImageIO
 import CoreVideo
+import IOSurface
 import IceCore
 
 struct AppearanceImage {
     let id = UUID()
     let name: String
     let pixels: CVPixelBuffer
+
+    static func makeBuffer(width: Int, height: Int, colorSpace: CGColorSpace) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        let attributes = [kCVPixelBufferCGImageCompatibilityKey: true,
+                          kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+                          kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attributes, &buffer) == kCVReturnSuccess,
+              let buffer else { return nil }
+        CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, colorSpace, .shouldPropagate)
+        if let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue(), let profile = colorSpace.copyICCData() {
+            IOSurfaceSetValue(surface, kIOSurfaceICCProfile, profile)
+        }
+        return buffer
+    }
 
     static func load(from url: URL) throws -> AppearanceImage {
         let access = url.startAccessingSecurityScopedResource()
@@ -22,16 +37,13 @@ struct AppearanceImage {
                 kCGImageSourceShouldCacheImmediately: true
               ] as CFDictionary) else { throw ImageError.unreadable }
         try Task.checkCancellation()
-        var buffer: CVPixelBuffer?
-        let status = CVPixelBufferCreate(kCFAllocatorDefault, image.width, image.height, kCVPixelFormatType_32BGRA,
-                                        [kCVPixelBufferCGImageCompatibilityKey: true,
-                                         kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary, &buffer)
-        guard status == kCVReturnSuccess, let buffer else { throw ImageError.allocation }
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let buffer = makeBuffer(width: image.width, height: image.height, colorSpace: colorSpace) else { throw ImageError.allocation }
         guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { throw ImageError.allocation }
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: image.width, height: image.height,
                                       bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      space: colorSpace,
                                       bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue) else {
             throw ImageError.allocation
         }

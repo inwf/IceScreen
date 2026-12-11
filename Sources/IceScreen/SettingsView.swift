@@ -34,7 +34,10 @@ struct SettingsView: View {
             .listStyle(.sidebar)
             // AppKit can retain sidebar row views across language changes. Keep the selection in window state.
             .id(language)
-            .onGeometryChange(for: CGSize.self, of: { $0.size }) { _ in sidebar.stop() }
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { _ in
+                // Dragging the split divider changes its coordinates. Mounting a detail page can also remeasure the list.
+                if NSApp.currentEvent?.type == .leftMouseDragged { sidebar.stop() }
+            }
             .navigationSplitViewColumnWidth(min: language == .english ? 210 : 180,
                                             ideal: language == .english ? 220 : 200, max: 240)
         } detail: {
@@ -68,7 +71,8 @@ struct SettingsView: View {
         .onChange(of: language) { sidebar.stop() }
         .onChange(of: reduceMotion) { sidebar.stop() }
         .onDisappear { sidebar.stop() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didResizeNotification))) { note in
             if let window = note.object as? NSWindow { sidebar.stop(in: window) }
         }
         .onReceive(model.$screenPermission.removeDuplicates()) { screenPermission = $0 }

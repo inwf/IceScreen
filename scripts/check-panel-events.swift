@@ -376,13 +376,6 @@ enum PanelEventChecks {
         weak var originalWindow: NSWindow?
         weak var originalHost: NSViewController?
         weak var originalPreview: AppearancePreviewView?
-        func preview(in view: NSView?) -> AppearancePreviewView? {
-            if let result = view as? AppearancePreviewView { return result }
-            for child in view?.subviews ?? [] {
-                if let result = preview(in: child) { return result }
-            }
-            return nil
-        }
         autoreleasepool {
             controller.show()
             originalWindow = controller.window
@@ -449,6 +442,14 @@ enum PanelEventChecks {
         liveView.releaseFrame()
         panel.close()
         print("Passed native settings release, reopen cancellation, window and preview disposal, state restoration, shortcut persistence, bilingual titles, and shared rendering checks.")
+    }
+
+    @MainActor private static func preview(in view: NSView?) -> AppearancePreviewView? {
+        if let result = view as? AppearancePreviewView { return result }
+        for child in view?.subviews ?? [] {
+            if let result = preview(in: child) { return result }
+        }
+        return nil
     }
 
     @MainActor private static func checkSettingsPageTransitions(_ controller: SettingsWindowController, store: SettingsStore) {
@@ -548,6 +549,28 @@ enum PanelEventChecks {
             guard let returning = selectionAnimation(origin) else { preconditionFailure("Missing return from the current frame.") }
             precondition(coincides(firstFrame(origin, returning), interrupted) && selectionAnimation(destination) == nil,
                          "Reversing must take over the existing motion with one moving row.")
+            motion.stop()
+            AppearanceSample.clearCache()
+            let appearance = anchor(.appearance).row!
+            let target = list.convert(appearance.bounds, from: appearance)
+            let appearanceStart = clock.timeOffset
+            choose(.appearance)
+            wait("Entering Appearance must present its original sample while the sidebar is in flight.") {
+                guard let contents = preview(in: window.contentView)?.surface.frameView.layer?.contents else { return false }
+                return CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID()
+            }
+            guard let arrival = selectionAnimation(appearance) else { preconditionFailure("Appearance lost its sidebar transition.") }
+            precondition(coincides(firstFrame(appearance, arrival), from))
+            CATransaction.flush()
+            clock.timeOffset = appearanceStart + arrival.duration * 0.5
+            CATransaction.flush()
+            let halfway = SettingsPageMotion.selectionFrame(from: from, to: target, at: 0.5)
+            wait("The Appearance highlight must travel through its intermediate frame.") {
+                guard let visible = appearance.layer?.presentation() else { return false }
+                return coincides(inList(visible.frame, of: appearance), halfway)
+            }
+            choose(.general)
+            precondition(coincides(firstFrame(origin, selectionAnimation(origin)!), halfway))
         } else {
             choose(.about)
         }
@@ -575,7 +598,12 @@ enum PanelEventChecks {
             precondition(controller.state.selection == .floatingWindows && rebuilt.selectedRow == rebuilt.row(for: selected))
             precondition(selectionAnimation(selected.row!) == nil, "A language rebuild must settle the native highlight.")
         }
-        print("Passed settings first/last row geometry, detail animation timing, interrupted navigation, final detail control, reduced motion, keyboard repeats, and bilingual sidebar checks.")
+        precondition(window.makeFirstResponder(table(for: anchor(.floatingWindows))))
+        NSApp.sendEvent(down)
+        wait("Down Arrow must reopen Appearance.") { controller.state.selection == .appearance }
+        let appearanceControl = renderedAXFrame(in: window.contentView!, identifier: "appearance.default.cornerRadius")
+        precondition(window.frame.intersects(appearanceControl))
+        print("Passed settings sidebar geometry, Appearance navigation and reversal, detail animation timing, controls, reduced motion, keyboard repeats, and bilingual checks.")
     }
 
     @MainActor private static func checkAppearancePreview(in screen: NSRect) {
@@ -726,11 +754,18 @@ enum PanelEventChecks {
             let deadline = Date().addingTimeInterval(3)
             while !rendered {
                 precondition(preview.surface.frameView.renderFailure == nil, preview.surface.frameView.renderingState)
-                precondition(Date() < deadline, "An imported image must render through the real Metal path. \(preview.surface.frameView.renderingState)")
+                precondition(Date() < deadline, "The enhanced imported preview must render. \(preview.surface.frameView.renderingState)")
                 RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             }
             precondition(abs(preview.surface.frame.width / preview.surface.frame.height - 2) < 0.001)
             precondition(preview.surface.frameView.layer!.isOpaque == false)
+            let layer = preview.surface.frameView.layer!
+            precondition(CFGetTypeID(layer.contents! as CFTypeRef) == CGImage.typeID
+                         && layer.sublayers?.contains(where: { $0 is CAMetalLayer }) != true,
+                         "The enhanced preview must present its prepared image without a window drawable.")
+            preview.update(preferences, original: true, dark: false, image: image)
+            precondition(layer.contents as AnyObject? === CVPixelBufferGetIOSurface(image.pixels)!.takeUnretainedValue(),
+                         "Compare original must immediately display the decoded image.")
             preview.update(preferences, original: false, dark: true, image: image)
             preview.layoutSubtreeIfNeeded()
             precondition(abs(preview.surface.frame.width / preview.surface.frame.height - 2) < 0.001,

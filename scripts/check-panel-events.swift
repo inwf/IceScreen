@@ -283,12 +283,13 @@ enum PanelEventChecks {
                 precondition(window.isVisible && window.frame.intersects(window.convertToScreen(frame)),
                              "The selected page must expose \(identifier) in the settings window.")
                 let point = NSPoint(x: frame.midX, y: frame.midY)
-                let hit = host.hitTest(host.superview?.convert(point, from: nil) ?? point)
-                let element = host.accessibilityHitTest(window.convertPoint(toScreen: point)) as? any NSAccessibilityProtocol
-                print("Settings control \(identifier) frame=\(frame) hit=\(String(describing: hit)) AX=\(String(describing: element?.accessibilityRole()))")
+                guard let hit = host.hitTest(host.superview?.convert(point, from: nil) ?? point) else {
+                    preconditionFailure("The settings window did not receive input at \(identifier) \(frame).")
+                }
+                print("Settings control \(identifier) frame=\(frame) hit=\(type(of: hit))")
                 // Native buttons track the physical pointer when handling mouseDown.
                 // Use AppKit's activation API so the check can leave the cursor alone.
-                var candidate = hit
+                var candidate: NSView? = hit
                 while let view = candidate {
                     if let button = view as? NSButton {
                         precondition(button.isEnabled)
@@ -297,8 +298,6 @@ enum PanelEventChecks {
                     }
                     candidate = view.superview
                 }
-                if let element, [.button, .link].contains(element.accessibilityRole()),
-                   element.accessibilityPerformPress() { return }
                 // A plain SwiftUI button may be drawn directly by the hosting view.
                 func mouse(_ type: NSEvent.EventType) -> NSEvent {
                     NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],

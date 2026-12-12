@@ -7,6 +7,10 @@ struct SettingsView: View {
     let model: ApplicationModel
     @ObservedObject var store: SettingsStore
     @ObservedObject var state: SettingsWindowState
+    @StateObject private var sidebar = SettingsSidebarMotion()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @AccessibilityFocusState(for: .voiceOver) private var readingPage: SettingsPage?
     @State private var screenPermission = false
     @State private var accessibilityPermission = false
     @State private var hotkeysActive = false
@@ -17,39 +21,41 @@ struct SettingsView: View {
     var body: some View {
         let language = store.value.language
         NavigationSplitView {
-            List(selection: $state.selection) {
+            List(selection: Binding(get: { state.selection }, set: select)) {
                 Section(L10n.text("偏好设置", "Preferences", language: language)) {
                     ForEach(SettingsPage.allCases.filter { $0 != .about }) { item in
-                        Label(item.title(in: language), systemImage: item.icon)
-                            .tag(item)
+                        sidebarRow(item, language: language)
                     }
                 }
                 Section {
-                    Label(SettingsPage.about.title(in: language), systemImage: SettingsPage.about.icon).tag(SettingsPage.about)
+                    sidebarRow(.about, language: language)
                 }
             }
             .listStyle(.sidebar)
             // AppKit can retain sidebar row views across language changes. Keep the selection in window state.
             .id(language)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { _ in
+                // Dragging the split divider changes its coordinates. Mounting a detail page can also remeasure the list.
+                if NSApp.currentEvent?.type == .leftMouseDragged { sidebar.stop() }
+            }
             .navigationSplitViewColumnWidth(min: language == .english ? 210 : 180,
                                             ideal: language == .english ? 220 : 200, max: 240)
         } detail: {
             ZStack {
-                Color(nsColor: .windowBackgroundColor)
-                Group {
-                    switch page {
-                    case .general: general
-                    case .floatingWindows: floatingWindows
-                    case .appearance: AppearanceSettings(store: store, images: state.images, showOriginal: $state.showOriginal)
-                    case .detection: detection
-                    case .media: media
-                    case .keyboard: keyboard
-                    case .about: about
+                detail(page)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transaction { transaction in
+                        if transaction[SettingsNavigationMotion.self] != nil { transaction.animation = nil }
                     }
+                    .id(page)
+                    .transition(SettingsDetailTransition(reduceMotion: reduceMotion))
+            }
+            .background { Color(nsColor: .windowBackgroundColor) }
+            .clipped()
+            .transaction { transaction in
+                if let motion = transaction[SettingsNavigationMotion.self] {
+                    transaction.animation = motion.detailAnimation
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.identity)
-                .animation(nil, value: page)
             }
             .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(page.title(in: language))
@@ -62,6 +68,13 @@ struct SettingsView: View {
             }
         }
         .environment(\.locale, language.locale)
+        .onChange(of: language) { sidebar.stop() }
+        .onChange(of: reduceMotion) { sidebar.stop() }
+        .onDisappear { sidebar.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didResizeNotification))) { note in
+            if let window = note.object as? NSWindow { sidebar.stop(in: window) }
+        }
         .onReceive(model.$screenPermission.removeDuplicates()) { screenPermission = $0 }
         .onReceive(model.$accessibilityPermission.removeDuplicates()) { accessibilityPermission = $0 }
         .onReceive(model.$hotkeysActive.removeDuplicates()) { hotkeysActive = $0 }
@@ -74,6 +87,46 @@ struct SettingsView: View {
         } message: { Text(displayedError ?? "") }
     }
 
+    private func sidebarRow(_ item: SettingsPage, language: AppLanguage) -> some View {
+        Label(item.title(in: language), systemImage: item.icon)
+            .background { SettingsRowAnchor(page: item, sidebar: sidebar).allowsHitTesting(false).accessibilityHidden(true) }
+            .tag(item)
+    }
+
+    private func select(_ next: SettingsPage?) {
+        guard state.selection != next else { return }
+        guard let previous = state.selection, let next else {
+            sidebar.stop()
+            state.selection = next
+            return
+        }
+        let window = NSApp.keyWindow
+        (window?.firstResponder as? ShortcutButton)?.finishRecording()
+        let motion = sidebar.navigationMotion(for: NSApp.currentEvent, reduceMotion: reduceMotion)
+        sidebar.move(from: previous, to: next, motion: motion)
+        var transaction = Transaction()
+        transaction[SettingsNavigationMotion.self] = motion
+        if voiceOver {
+            transaction.addAnimationCompletion { [weak window] in
+                if state.selection == next, window?.isKeyWindow == true { readingPage = next }
+            }
+        }
+        withTransaction(transaction) { state.selection = next }
+    }
+
+    @ViewBuilder private func detail(_ page: SettingsPage) -> some View {
+        switch page {
+        case .general: general
+        case .floatingWindows: floatingWindows
+        case .appearance:
+            AppearanceSettings(store: store, images: state.images, showOriginal: $state.showOriginal, readingPage: $readingPage)
+        case .detection: detection
+        case .media: media
+        case .keyboard: keyboard
+        case .about: about
+        }
+    }
+
     private var general: some View {
         Form {
             Section(L10n.text("语言", "Language")) {
@@ -81,6 +134,7 @@ struct SettingsView: View {
                     ForEach(AppLanguage.allCases, id: \.self) { Text($0.name).tag($0) }
                 }
                 .accessibilityIdentifier("settings.language")
+                .accessibilityFocused($readingPage, equals: .general)
                 Text(L10n.text("切换后立即生效。", "Changes take effect immediately."))
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -107,6 +161,7 @@ struct SettingsView: View {
         return Form {
             Section(L10n.text("显示与位置", "Display and position")) {
                 Toggle(L10n.text("多窗口模式", "Allow multiple panels"), isOn: $store.value.multiWindow)
+                    .accessibilityFocused($readingPage, equals: .floatingWindows)
                 Toggle(L10n.text("快速捕获时智能识别局部边界", "Detect content boundaries during quick capture"), isOn: $store.value.smartRegionCapture)
                 Text(L10n.text("识别鼠标所在的图片、视频或内容区域，并裁去对称黑白边框。没有合适边界时放大鼠标附近的区域。", "Detect the image, video, or content under the pointer and crop symmetric black or white borders. If no boundary is found, zoom into the area around the pointer."))
                     .font(.caption).foregroundStyle(.secondary)
@@ -162,6 +217,7 @@ struct SettingsView: View {
         Form {
             Section(L10n.text("播放控制", "Playback controls")) {
                 Toggle(L10n.text("显示来源媒体的播放控制", "Show source media controls"), isOn: $store.value.mediaControls)
+                    .accessibilityFocused($readingPage, equals: .media)
                 Toggle(L10n.text("显示进度条并允许调整进度", "Show playback progress and allow seeking"), isOn: $store.value.mediaSeek).disabled(!store.value.mediaControls)
                 Toggle(L10n.text("轻按 Space 播放或暂停", "Tap Space to play or pause"), isOn: $store.value.mediaSpace).disabled(!store.value.mediaControls)
                 Text(L10n.text("鼠标悬停浮窗时显示播放、暂停、上一首和下一首。媒体需要向系统提供播放状态；直播或禁止跳转的内容不显示进度条。", "Hover to show playback and track controls. The source must provide system media information. Live streams and media that cannot seek have no progress slider."))
@@ -184,6 +240,7 @@ struct SettingsView: View {
         return Form {
             Section {
                 Toggle(L10n.text("检测内容空闲", "Detect idle content"), isOn: $store.value.idleDetection)
+                    .accessibilityFocused($readingPage, equals: .detection)
                 Picker(L10n.text("保持静止多久后提醒", "Notify after idle for"), selection: $store.value.idleSeconds) {
                     ForEach([5.0, 10, 20, 30, 60, 120], id: \.self) { Text(L10n.text("\(Int($0)) 秒", "\(Int($0)) seconds", language: language)).tag($0) }
                 }.disabled(!store.value.idleDetection)
@@ -252,7 +309,9 @@ struct SettingsView: View {
                     store.value.regionShortcut = nil
                     store.value.closeAllShortcut = nil
                 }.controlSize(.small)
-            } header: { Text(L10n.text("全局快捷键", "Global shortcuts")) } footer: {
+            } header: {
+                Text(L10n.text("全局快捷键", "Global shortcuts")).accessibilityFocused($readingPage, equals: .keyboard)
+            } footer: {
                 Text(L10n.text("支持 ⌘、⌥、⌃、⇧ 和 fn 组合。例如 ⌘⇧I；其自动区域快捷键为 ⌥⇧⌘I。", "Combine ⌘, ⌥, ⌃, ⇧, and fn. For example, ⌘⇧I automatically uses ⌥⇧⌘I for region capture."))
             }
             Section {
@@ -303,6 +362,7 @@ struct SettingsView: View {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96)
             VStack(spacing: 6) {
                 Text("IceScreen").font(.largeTitle.weight(.semibold))
+                    .accessibilityFocused($readingPage, equals: .about)
                 Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? L10n.text("开发构建", "Development build"))
                     .foregroundStyle(.secondary)
             }
@@ -311,6 +371,13 @@ struct SettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
             Link(L10n.text("GitHub 项目主页", "View on GitHub"), destination: URL(string: "https://github.com/inwf/IceScreen")!)
                 .accessibilityIdentifier("about.github")
+                #if PANEL_EVENT_DIAGNOSTICS
+                .background { SettingsControlMarker(identifier: "about.github").allowsHitTesting(false).accessibilityHidden(true) }
+                .environment(\.openURL, OpenURLAction { url in
+                    SettingsControlMarker.openedURL = url
+                    return .handled
+                })
+                #endif
             Spacer()
             VStack(spacing: 4) {
                 Text(L10n.text("版权所有 © 2026 IceScreen 贡献者", "Copyright © 2026 IceScreen contributors"))
@@ -461,6 +528,7 @@ final class ShortcutButton: NSButton {
     }
 
     func finishRecording() {
+        guard recording else { return }
         modifierRecording.reset()
         recording = false
         onRecording?(false)

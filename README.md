@@ -104,6 +104,8 @@ If pressing `fn` also opens the emoji picker or dictation, set **System Settings
 | Quick region capture | Hold `fn` and double-click | The image, video, table, or text area under the pointer, with symmetric black or white bars trimmed off |
 | Menu bar | IceScreen icon | **Capture current window** and **Capture region** |
 
+After dragging to select a region, you can use the source window as soon as you release the mouse. If you double-click with your quick capture modifiers, an outline marks the captured area. In both cases the first live frame moves from the outline into the floating panel. If it takes longer than a second, the outline disappears and the panel controls become visible. The image appears in place when ready. With **Reduce motion** enabled, the panel fades in at its destination.
+
 Quick region capture combines the element under the pointer with rectangle detection on a single screenshot. With **Detect content boundaries during quick capture** turned off under **Settings → Panels**, it zooms into the area around the pointer instead. While you hold the quick capture modifiers, a single click reaches the app after the system double-click interval and drags pass through immediately.
 
 By default each new capture replaces the current panel. Turn on **Allow multiple panels** under **Settings → Panels** to keep several panels open. Region panels from the same window are then numbered Region 1, Region 2, and so on, and each one zooms, pauses, and closes on its own.
@@ -219,7 +221,7 @@ Each panel runs one command at a time and skips new events while it runs. A comm
 
 ## Appearance and performance
 
-**Settings → Appearance** has a live preview at the top. Use the built-in sample or **Choose image…** to try settings on your own picture; **Compare original** shows the image without enhancement.
+**Settings → Appearance** has a live preview at the top. Use the built-in sample or **Choose image…** to try settings on your own picture; **Compare original** shows the image without enhancement. When you switch images or reset the sample, the new original stays visible while enhancement runs or if it fails.
 
 | Setting | Default |
 | --- | --- |
@@ -235,6 +237,8 @@ Click the dot under a slider to restore its default.
 Frame rate is chosen per app: 1, 5, 10, 15, 24, 30, or 60 FPS, with 10 FPS as the default. Lower rates use less power; 1–5 FPS is enough for terminals and logs, while video looks best at 30–60 FPS. Press `F` over a panel to change it for that app. **Settings → Panels** sets the default and resets per-app choices. Capture resolution follows the panel's size on screen, up to 4096 pixels on the longest side. Paused panels, fully hidden panels, and panels on a sleeping Mac stop capturing.
 
 **Settings → Panels** also sets where new panels appear on screen and whether they show over full-screen apps. **Settings → General** turns on launch at login and can hide the menu bar icon; open IceScreen again from Applications to get back to settings.
+
+Click a category in the settings sidebar or use the arrow keys. The new page starts appearing as the previous one fades. Hold ↑ or ↓ to glide through categories at your keyboard’s repeat rate. Release the key to settle on the selected category, or press the opposite arrow to change direction. Turn on **Reduce motion** in macOS accessibility settings for an in-place fade.
 
 
 ## Command line

@@ -22,6 +22,22 @@ final class ViewportTests: XCTestCase {
                        CGRect(x: 800, y: 450, width: 400, height: 112.5))
     }
 
+    func testCaptureRectUsesThePrimaryDesktopOriginOnAnOffsetDisplay() {
+        let source = CGRect(x: -1200, y: -320, width: 800, height: 400)
+        let viewport = Viewport(rect: CGRect(x: 0.125, y: 0.25, width: 0.5, height: 0.375))
+        XCTAssertEqual(viewport.screenRect(in: source, desktopTop: 900),
+                       CGRect(x: -1100, y: 970, width: 400, height: 150))
+        XCTAssertEqual(Viewport.full.screenRect(in: source, desktopTop: 900),
+                       CGRect(x: -1200, y: 820, width: 800, height: 400))
+    }
+
+    func testQuickCaptureAtWindowEdgeStartsAtClampedCrop() {
+        let source = CGRect(x: 160, y: 1040, width: 800, height: 400)
+        let viewport = SmartCapture.select(at: CGPoint(x: 0.99, y: 0.01), candidates: [])
+        XCTAssertEqual(viewport.screenRect(in: source, desktopTop: 900),
+                       CGRect(x: 760, y: -240, width: 200, height: 100))
+    }
+
     func testPanClampsAtWindowEdges() {
         let initial = Viewport.initial(anchor: .center, factor: 4)
         XCTAssertEqual(initial.panned(x: 100, y: -100).rect, CGRect(x: 0.75, y: 0, width: 0.25, height: 0.25))

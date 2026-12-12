@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 import ScreenCaptureKit
 import IceCore
 import Darwin
@@ -360,6 +361,55 @@ enum SourceFocusChecks {
                     "Closing one region must not dismiss its sibling's preview.")
         b.close()
         try require(!model.preview.isPresented && model.sessions.isEmpty, "Closing the preview owner must dismiss its preview.")
+        try await checkQuickRegionTransition(source: source, model: model)
+    }
+
+    @MainActor private static func checkQuickRegionTransition(source: SCWindow, model: ApplicationModel) async throws {
+        try await model.catalog.focus(source)
+        try require(model.hotkeysActive, "Quick capture must receive the configured modifier double-click.")
+        model.settings.value.quickCaptureModifiers = [.command, .shift]
+        let point = CGPoint(x: source.frame.midX, y: source.frame.midY)
+        let top = NSScreen.screens[0].frame.maxY
+        let input = CGEventSource(stateID: .privateState)!
+        let originalPointer = CGEvent(source: nil)!.location
+        defer { CGWarpMouseCursorPosition(originalPointer) }
+        for smart in [false, true] {
+            model.settings.value.smartRegionCapture = smart
+            var outline: NSWindow?
+            // Sample the source outline before the first live frame is delivered.
+            let observation = model.$sessions.dropFirst().prefix(1).sink { sessions in
+                guard let session = sessions.first else { return }
+                let crop = session.viewport.screenRect(in: session.source.frame, desktopTop: top)
+                outline = NSApp.windows.first { window in
+                    guard window is FloatingPanel, window !== session.panel, window.isVisible, window.ignoresMouseEvents else { return false }
+                    let frame = window.frame.insetBy(dx: 2, dy: 2)
+                    return frame.insetBy(dx: -1, dy: -1).contains(crop) && crop.insetBy(dx: -1, dy: -1).contains(frame)
+                }
+            }
+            defer { observation.cancel() }
+            for count: Int64 in [1, 2] {
+                for type: CGEventType in [.leftMouseDown, .leftMouseUp] {
+                    let event = CGEvent(mouseEventSource: input, mouseType: type, mouseCursorPosition: point, mouseButton: .left)!
+                    event.flags = [.maskCommand, .maskShift]
+                    event.setIntegerValueField(.mouseEventClickState, value: count)
+                    event.post(tap: .cgSessionEventTap)
+                    try await Task.sleep(for: .milliseconds(15))
+                }
+            }
+            try await wait("quick_region_\(smart ? "smart" : "fixed")") {
+                if let error = model.error { throw RequestError.message(error) }
+                return model.sessions.count == 1
+            }
+            guard let session = model.sessions.first, session.source.windowID == source.windowID, let outline else {
+                throw RequestError.message("Quick capture must show a click-through outline at the captured region.")
+            }
+            try await wait("quick_region_live_frame_handoff") {
+                if let error = session.failure { throw RequestError.message(error) }
+                return session.hasCapturedFrame && session.panel.isVisible && !outline.isVisible
+                    && session.surface.frameView.superview === session.surface
+            }
+            session.close()
+        }
     }
 
     @MainActor private static func checkDetectionThresholdPreferences(_ model: ApplicationModel) throws {
@@ -413,6 +463,12 @@ enum SourceFocusChecks {
 
     @MainActor private static func checkTerminalFullScreen(in directory: URL, settings: SettingsStore) async throws {
         print("Checking actual Terminal return from a full-screen Space.")
+        // Local AppKit clicks do not move the physical pointer. Keep it away
+        // from the menu bar and hot corners throughout both Space changes.
+        let originalPointer = CGEvent(source: nil)!.location
+        let display = CGDisplayBounds(CGMainDisplayID())
+        CGWarpMouseCursorPosition(CGPoint(x: display.midX, y: display.midY))
+        defer { CGWarpMouseCursorPosition(originalPointer) }
         let terminalConfiguration = NSWorkspace.OpenConfiguration()
         terminalConfiguration.createsNewApplicationInstance = true
         let terminal = try await NSWorkspace.shared.openApplication(

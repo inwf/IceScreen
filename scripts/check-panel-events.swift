@@ -1,12 +1,35 @@
 import AppKit
 import CoreVideo
 import QuartzCore
+import SwiftUI
 import IceCore
 import ImageIO
 import IOSurface
 import UniformTypeIdentifiers
 import Darwin
 import Combine
+
+// In-process AX queries can return untagged SwiftUI controls on macOS 26.
+// Measure the actual control in the diagnostic build, then click it through AppKit.
+final class SettingsControlMarkerView: NSView {
+    var markerID = ""
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+struct SettingsControlMarker: NSViewRepresentable {
+    static var openedURL: URL?
+    let identifier: String
+
+    func makeNSView(context: Context) -> SettingsControlMarkerView {
+        let view = SettingsControlMarkerView(frame: .zero)
+        view.markerID = identifier
+        return view
+    }
+
+    func updateNSView(_ view: SettingsControlMarkerView, context: Context) {
+        view.markerID = identifier
+    }
+}
 
 @main
 enum PanelEventChecks {
@@ -30,7 +53,9 @@ enum PanelEventChecks {
         case "controls": checkPanelControls(on: screen)
         case "resize": checkCornerResize(on: screen)
         case "capture": checkCaptureDetection(); checkCaptureRendering(in: screen.visibleFrame)
-        case "transition": checkPreviewTransition(in: screen.visibleFrame)
+        case "transition":
+            checkPreviewTransition(in: screen.visibleFrame)
+            checkRegionCaptureTransition(in: screen.visibleFrame)
         case "appearance": checkAppearancePreview(in: screen.visibleFrame)
         case "language": checkLanguageSettings()
         case "settings": checkSettingsResourceLifetime()
@@ -154,13 +179,14 @@ enum PanelEventChecks {
         }
         assertBackground()
         lower.ignoresMouseEvents = true
-        settle()
-        precondition(PanelHitTesting.frontmost(at: point, among: panels) === upper,
-                     "A mouse-through background panel must not consume the hit target.")
+        wait("A mouse-through background panel must not consume the hit target.") {
+            PanelHitTesting.frontmost(at: point, among: panels) === upper
+        }
+        assertBackground()
         upper.orderOut(nil)
-        settle()
-        precondition(PanelHitTesting.frontmost(at: point, among: panels) == nil,
-                     "Hidden and mouse-through background panels must not receive hover actions.")
+        wait("Hidden and mouse-through background panels must not receive hover actions.") {
+            PanelHitTesting.frontmost(at: point, among: panels) == nil
+        }
         assertBackground()
         lower.ignoresMouseEvents = false
         let surface = PanelSurface(frame: NSRect(origin: .zero, size: frame.size))
@@ -222,16 +248,71 @@ enum PanelEventChecks {
                 if tree.count < 80 {
                     tree.append("\(type(of: node)) id=\(id ?? "-") frame=\(frame.map(NSStringFromRect) ?? "-")")
                 }
-                // SwiftUI's navigation children need only conform to NSAccessibilityElementProtocol.
-                // Also visit AppKit hosts which are skipped as elements in the accessibility hierarchy.
-                queue += (full?.accessibilityChildrenInNavigationOrder() ?? []).map { $0 as AnyObject }
                 queue += (full?.accessibilityChildren() ?? []).map { $0 as AnyObject }
                 if let view = node as? NSView { queue += view.subviews.filter { !$0.isHiddenOrHasHiddenAncestor } }
             }
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            processWindowEvents(for: 0.02)
         } while Date() < deadline
         print("AX lookup failed for \(identifier), window=\(host.window?.windowNumber ?? -1), visible=\(host.window?.isVisible == true), host=\(host.frame)\n" + tree.joined(separator: "\n"))
         preconditionFailure("Missing on-screen accessibility element: \(identifier)")
+    }
+
+    @MainActor private static func clickSettingsControl(in window: NSWindow, identifier: String) {
+        let host = window.contentView!
+        func find(_ view: NSView) -> NSRect? {
+            guard !view.isHiddenOrHasHiddenAncestor else { return nil }
+            if let marker = view as? SettingsControlMarkerView, marker.markerID == identifier,
+               marker.window === window {
+                // On macOS 14+ an unclipped view's visibleRect can span its entire
+                // hosting column. Only the part inside the control is clickable.
+                let visible = marker.bounds.intersection(marker.visibleRect)
+                guard !visible.isEmpty else { return nil }
+                return marker.convert(visible, to: nil)
+            }
+            for child in view.subviews {
+                if let frame = find(child) { return frame }
+            }
+            return nil
+        }
+        // Let the incoming page settle before activating its control.
+        processWindowEvents(for: 0.3)
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            host.layoutSubtreeIfNeeded()
+            if let frame = find(host) {
+                precondition(window.isVisible && window.frame.intersects(window.convertToScreen(frame)),
+                             "The selected page must expose \(identifier) in the settings window.")
+                let point = NSPoint(x: frame.midX, y: frame.midY)
+                guard let hit = host.hitTest(host.superview?.convert(point, from: nil) ?? point) else {
+                    preconditionFailure("The settings window did not receive input at \(identifier) \(frame).")
+                }
+                print("Settings control \(identifier) frame=\(frame) hit=\(type(of: hit))")
+                // Native buttons track the physical pointer when handling mouseDown.
+                // Use AppKit's activation API so the check can leave the cursor alone.
+                var candidate: NSView? = hit
+                while let view = candidate {
+                    if let button = view as? NSButton {
+                        precondition(button.isEnabled)
+                        button.performClick(nil)
+                        return
+                    }
+                    candidate = view.superview
+                }
+                // A plain SwiftUI button may be drawn directly by the hosting view.
+                func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                       context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
+                }
+                let down = mouse(.leftMouseDown)
+                NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+                NSApp.sendEvent(down)
+                processWindowEvents(for: 0.1)
+                return
+            }
+            processWindowEvents(for: 0.02)
+        } while Date() < deadline
+        preconditionFailure("Missing rendered settings control marker: \(identifier)")
     }
 
     @MainActor private static func checkHintPlacement(in source: FloatingPanel, assertBackground: () -> Void) {
@@ -373,13 +454,6 @@ enum PanelEventChecks {
         weak var originalWindow: NSWindow?
         weak var originalHost: NSViewController?
         weak var originalPreview: AppearancePreviewView?
-        func preview(in view: NSView?) -> AppearancePreviewView? {
-            if let result = view as? AppearancePreviewView { return result }
-            for child in view?.subviews ?? [] {
-                if let result = preview(in: child) { return result }
-            }
-            return nil
-        }
         autoreleasepool {
             controller.show()
             originalWindow = controller.window
@@ -430,6 +504,7 @@ enum PanelEventChecks {
             precondition(controller.window!.title == (language == .english ? "IceScreen Settings" : "IceScreen 设置"))
             precondition(model.hotkeys.shortcut == expectedPreferences.shortcut)
         }
+        checkSettingsPageTransitions(controller, store: store)
         let retainedSample = AppearanceSample.image(dark: false, language: .english)
         AppearanceSample.clearCache()
         precondition(AppearanceSample.image(dark: false, language: .english) !== retainedSample,
@@ -445,6 +520,228 @@ enum PanelEventChecks {
         liveView.releaseFrame()
         panel.close()
         print("Passed native settings release, reopen cancellation, window and preview disposal, state restoration, shortcut persistence, bilingual titles, and shared rendering checks.")
+    }
+
+    @MainActor private static func preview(in view: NSView?) -> AppearancePreviewView? {
+        if let result = view as? AppearancePreviewView { return result }
+        for child in view?.subviews ?? [] {
+            if let result = preview(in: child) { return result }
+        }
+        return nil
+    }
+
+    @MainActor private static func checkSettingsPageTransitions(_ controller: SettingsWindowController, store: SettingsStore) {
+        let window = controller.window!
+        func markers(in view: NSView) -> [SettingsRowAnchor.Marker] {
+            if let marker = view as? SettingsRowAnchor.Marker { return [marker] }
+            return view.subviews.flatMap(markers(in:))
+        }
+        func anchor(_ page: SettingsPage) -> SettingsRowAnchor.Marker {
+            func find() -> SettingsRowAnchor.Marker? {
+                markers(in: window.contentView!).first { $0.page == page && $0.row?.window === window }
+            }
+            wait("Missing a real settings sidebar row for \(page).") { find() != nil }
+            return find()!
+        }
+        func table(for marker: NSView) -> NSTableView {
+            var ancestor = marker.superview
+            while let view = ancestor {
+                if let table = view as? NSTableView { return table }
+                ancestor = view.superview
+            }
+            preconditionFailure("The settings sidebar must use the native selection and keyboard handler.")
+        }
+        func choose(_ page: SettingsPage) {
+            let marker = anchor(page)
+            let list = table(for: marker)
+            let index = list.row(for: marker)
+            precondition(index >= 0)
+            list.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            wait("Selecting a native row must update the settings page.") { controller.state.selection == page }
+        }
+        func selectionAnimation(_ row: NSTableRowView) -> CAKeyframeAnimation? {
+            row.layer?.animation(forKey: "IceScreen.settings.selection") as? CAKeyframeAnimation
+        }
+        func sendArrow(down: Bool, repeating: Bool = false, at timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+            let characters = down ? "\u{f701}" : "\u{f700}"
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+                                         timestamp: timestamp, windowNumber: window.windowNumber, context: nil,
+                                         characters: characters, charactersIgnoringModifiers: characters,
+                                         isARepeat: repeating, keyCode: down ? 125 : 126)!
+            NSApp.postEvent(event, atStart: true)
+            guard let next = NSApp.nextEvent(matching: .keyDown, until: Date(timeIntervalSinceNow: 1), inMode: .default, dequeue: true) else {
+                preconditionFailure("The settings window must receive the posted arrow key.")
+            }
+            NSApp.sendEvent(next)
+        }
+
+        let pointer = SettingsPageMotion(keyboard: false, reduceMotion: false)
+        let keyboard = SettingsPageMotion(keyboard: true, reduceMotion: false)
+        let reduced = SettingsPageMotion(keyboard: false, reduceMotion: true)
+        precondition(keyboard.sidebarDuration < pointer.sidebarDuration && reduced.sidebarDuration == 0.15)
+        precondition(pointer.detailAnimation == .easeInOut(duration: 0.12)
+                     && keyboard.detailAnimation == .easeInOut(duration: 0.09),
+                     "The detail crossfade must start immediately for both pointer and keyboard selection.")
+        precondition(reduced.detailAnimation == .easeInOut(duration: 0.15)
+                     && SettingsPageMotion(keyboard: true, reduceMotion: true).detailAnimation == reduced.detailAnimation)
+        choose(.general)
+        let first = anchor(.general)
+        let last = anchor(.about)
+        let list = table(for: first)
+        let origin = first.row!, destination = last.row!
+        let from = list.convert(origin.bounds, from: origin), to = list.convert(destination.bounds, from: destination)
+        precondition(SettingsPageMotion.selectionFrame(from: from, to: to, at: 0) == from)
+        precondition(SettingsPageMotion.selectionFrame(from: from, to: to, at: 1) == to)
+        let middle = SettingsPageMotion.selectionFrame(from: from, to: to, at: 0.5)
+        precondition(middle.midY > min(from.midY, to.midY) && middle.midY < max(from.midY, to.midY))
+        precondition(middle.height > min(from.height, to.height))
+        let motion = first.sidebar!
+        motion.stop()
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            // Step the real layer clock. First-frame and interruption checks
+            // must not depend on the WindowServer or a busy runner's frame rate.
+            let clock = list.layer!
+            let speed = clock.speed, offset = clock.timeOffset
+            let now = clock.convertTime(CACurrentMediaTime(), from: nil)
+            clock.speed = 0
+            clock.timeOffset = now
+            defer { motion.stop(); clock.timeOffset = offset; clock.speed = speed }
+            choose(.about)
+            guard let leg = selectionAnimation(destination) else { preconditionFailure("Missing native row animation.") }
+            precondition(list.convert(destination.bounds, from: destination) == to && list.selectedRow == list.row(for: last),
+                         "Animation must leave target geometry and selection at their real coordinates.")
+            func inList(_ frame: CGRect, of row: NSTableRowView) -> CGRect {
+                let layer = row.layer!
+                return list.convert(row.convertFromLayer(layer.convert(frame, from: layer.superlayer)), from: row)
+            }
+            func keyframe(_ row: NSTableRowView, _ animation: CAKeyframeAnimation, at index: Int = 0) -> CGRect {
+                let layer = row.layer!, sample = CALayer()
+                sample.bounds = layer.bounds
+                sample.anchorPoint = layer.anchorPoint
+                sample.position = layer.position
+                sample.transform = (animation.values![index] as! NSValue).caTransform3DValue
+                return inList(sample.frame, of: row)
+            }
+            func coincides(_ a: CGRect, _ b: CGRect) -> Bool {
+                [a.minX - b.minX, a.minY - b.minY, a.maxX - b.maxX, a.maxY - b.maxY]
+                    .allSatisfy { abs($0) * window.backingScaleFactor < 1 }
+            }
+            precondition(coincides(keyframe(destination, leg), from), "The first frame must match the real source row.")
+            CATransaction.flush()
+            clock.timeOffset = now + leg.duration * 0.5
+            CATransaction.flush()
+            wait("The native selection must reach its intervening presentation frame.") {
+                guard let visible = destination.layer?.presentation() else { return false }
+                return coincides(inList(visible.frame, of: destination), middle)
+            }
+            let interrupted = inList(destination.layer!.presentation()!.frame, of: destination)
+            choose(.general)
+            guard let returning = selectionAnimation(origin) else { preconditionFailure("Missing return from the current frame.") }
+            precondition(coincides(keyframe(origin, returning), interrupted) && selectionAnimation(destination) == nil,
+                         "Reversing must take over the existing motion with one moving row.")
+            motion.stop()
+            AppearanceSample.clearCache()
+            let appearance = anchor(.appearance).row!
+            let target = list.convert(appearance.bounds, from: appearance)
+            let appearanceStart = clock.timeOffset
+            choose(.appearance)
+            wait("Entering Appearance must present its original sample while the sidebar is in flight.") {
+                guard let contents = preview(in: window.contentView)?.surface.frameView.layer?.contents else { return false }
+                return CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID()
+            }
+            guard let arrival = selectionAnimation(appearance) else { preconditionFailure("Appearance lost its sidebar transition.") }
+            precondition(coincides(keyframe(appearance, arrival), from))
+            CATransaction.flush()
+            clock.timeOffset = appearanceStart + arrival.duration * 0.5
+            CATransaction.flush()
+            let halfway = SettingsPageMotion.selectionFrame(from: from, to: target, at: 0.5)
+            wait("The Appearance highlight must travel through its intermediate frame.") {
+                guard let visible = appearance.layer?.presentation() else { return false }
+                return coincides(inList(visible.frame, of: appearance), halfway)
+            }
+            choose(.general)
+            precondition(coincides(keyframe(origin, selectionAnimation(origin)!), halfway))
+
+            motion.stop()
+            CATransaction.flush()
+            precondition(window.makeFirstResponder(list))
+            var shown = from
+            var timestamp = ProcessInfo.processInfo.systemUptime
+            for down in [true, false] {
+                let pages = down ? SettingsPage.allCases : Array(SettingsPage.allCases.reversed())
+                for (index, page) in pages.dropFirst().enumerated() {
+                    let repeating = index > 0
+                    let interval = repeating ? NSEvent.keyRepeatInterval : 0.04
+                    timestamp += interval
+                    sendArrow(down: down, repeating: repeating, at: timestamp)
+                    wait("An arrow must select the next real page immediately.") { controller.state.selection == page }
+                    let row = anchor(page).row!
+                    let target = list.convert(row.bounds, from: row)
+                    guard let leg = selectionAnimation(row) else {
+                        precondition(coincides(shown, target), "Only a highlight already at its target can settle immediately.")
+                        shown = target
+                        continue
+                    }
+                    let firstStep = down && index == 0
+                    let expected = SettingsPageMotion(keyboard: true, reduceMotion: false, arrowInterval: firstStep ? nil : interval)
+                    precondition(abs(leg.duration - expected.sidebarDuration) < 0.0001)
+                    precondition(coincides(keyframe(row, leg), shown), "Repeated arrows must take over the visible highlight.")
+                    let steps = leg.values!.count - 1
+                    let sample = firstStep ? steps / 2 : steps * 2 / 3
+                    let mid = keyframe(row, leg, at: sample)
+                    if !firstStep {
+                        let before = keyframe(row, leg, at: sample - 1)
+                        let after = keyframe(row, leg, at: sample + 1)
+                        precondition(abs((mid.midY - before.midY) - (after.midY - mid.midY)) < 0.001,
+                                     "The native highlight must cruise through the repeat boundary.")
+                        precondition(mid.height <= max(shown.height, target.height) + 0.01)
+                        precondition(mid.midY >= min(shown.midY, target.midY) - 0.01 && mid.midY <= max(shown.midY, target.midY) + 0.01)
+                    }
+                    CATransaction.flush()
+                    clock.timeOffset += leg.duration * Double(sample) / Double(steps)
+                    CATransaction.flush()
+                    wait("The retargeted highlight must actually reach the sampled frame.") {
+                        guard let visible = row.layer?.presentation() else { return false }
+                        return coincides(inList(visible.frame, of: row), mid)
+                    }
+                    shown = inList(row.layer!.presentation()!.frame, of: row)
+                }
+            }
+        } else {
+            choose(.about)
+        }
+        choose(.media)
+        choose(.about)
+        SettingsControlMarker.openedURL = nil
+        clickSettingsControl(in: window, identifier: "about.github")
+        wait("After rapid selection the About link must open the project page.") {
+            SettingsControlMarker.openedURL?.absoluteString == "https://github.com/inwf/IceScreen"
+        }
+        choose(.general)
+        motion.move(from: .about, to: .general, motion: reduced)
+        precondition(selectionAnimation(origin) == nil && selectionAnimation(destination) == nil)
+        precondition(window.makeFirstResponder(list))
+        sendArrow(down: true)
+        wait("Down Arrow must navigate from General to Shortcuts.") { controller.state.selection == .keyboard }
+        sendArrow(down: true)
+        wait("The sidebar must retain arrow navigation during the transition.") { controller.state.selection == .floatingWindows }
+        for language in [AppLanguage.chinese, .english] {
+            store.value.language = language
+            processWindowEvents(for: 0.05)
+            let selected = anchor(.floatingWindows)
+            let rebuilt = table(for: selected)
+            precondition(controller.state.selection == .floatingWindows && rebuilt.selectedRow == rebuilt.row(for: selected))
+            precondition(selectionAnimation(selected.row!) == nil, "A language rebuild must settle the native highlight.")
+        }
+        store.value.cornerRadius = 3
+        precondition(window.makeFirstResponder(table(for: anchor(.floatingWindows))))
+        sendArrow(down: true)
+        wait("Down Arrow must reopen Appearance.") { controller.state.selection == .appearance }
+        clickSettingsControl(in: window, identifier: "appearance.default.cornerRadius")
+        wait("The Appearance button must reset the corner radius after keyboard navigation.") {
+            store.value.cornerRadius == Preferences().cornerRadius
+        }
+        print("Passed settings sidebar geometry, Appearance navigation and reversal, detail animation timing, controls, reduced motion, keyboard repeats, and bilingual checks.")
     }
 
     @MainActor private static func checkAppearancePreview(in screen: NSRect) {
@@ -595,19 +892,44 @@ enum PanelEventChecks {
             let deadline = Date().addingTimeInterval(3)
             while !rendered {
                 precondition(preview.surface.frameView.renderFailure == nil, preview.surface.frameView.renderingState)
-                precondition(Date() < deadline, "An imported image must render through the real Metal path. \(preview.surface.frameView.renderingState)")
+                precondition(Date() < deadline, "The enhanced imported preview must render. \(preview.surface.frameView.renderingState)")
                 RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             }
             precondition(abs(preview.surface.frame.width / preview.surface.frame.height - 2) < 0.001)
             precondition(preview.surface.frameView.layer!.isOpaque == false)
+            let layer = preview.surface.frameView.layer!
+            precondition(CFGetTypeID(layer.contents! as CFTypeRef) == CGImage.typeID
+                         && layer.sublayers?.contains(where: { $0 is CAMetalLayer }) != true,
+                         "The enhanced preview must present its prepared image without a window drawable.")
+            preview.update(preferences, original: true, dark: false, image: image)
+            precondition(layer.contents as AnyObject? === CVPixelBufferGetIOSurface(image.pixels)!.takeUnretainedValue(),
+                         "Compare original must immediately display the decoded image.")
             preview.update(preferences, original: false, dark: true, image: image)
             preview.layoutSubtreeIfNeeded()
             precondition(abs(preview.surface.frame.width / preview.surface.frame.height - 2) < 0.001,
                          "An appearance change must keep the imported image.")
+            let sample = AppearanceSample.image(dark: true, language: preferences.language)
+            let originalSample = CVPixelBufferGetIOSurface(sample)!.takeUnretainedValue()
+            #if PANEL_EVENT_DIAGNOSTICS
+            preview.surface.frameView.simulateStillRenderFailure = true
+            #endif
             preview.update(preferences, original: false, dark: true)
+            precondition(layer.contents as AnyObject? === originalSample,
+                         "Reset must replace the imported image before enhancement finishes.")
             preview.layoutSubtreeIfNeeded()
             precondition(abs(preview.surface.frame.width / preview.surface.frame.height - 16.0 / 9) < 0.001,
                          "Restoring the example must restore its original aspect ratio.")
+            #if PANEL_EVENT_DIAGNOSTICS
+            wait("The preview must report failed enhancement.") { preview.surface.frameView.renderFailure != nil }
+            precondition(layer.contents as AnyObject? === originalSample,
+                         "Failed enhancement must leave the new sample visible.")
+            preview.surface.frameView.simulateStillRenderFailure = false
+            #endif
+            preview.update(preferences, original: false, dark: false)
+            wait("A later enhancement must replace the original sample.") {
+                guard let contents = layer.contents else { return false }
+                return preview.surface.frameView.renderFailure == nil && CFGetTypeID(contents as CFTypeRef) == CGImage.typeID
+            }
             let rotated = folder.appendingPathComponent("portrait.jpg")
             let jpeg = CGImageDestinationCreateWithURL(rotated as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
             CGImageDestinationAddImage(jpeg, context.makeImage()!, [kCGImagePropertyOrientation: 6] as CFDictionary)
@@ -677,6 +999,11 @@ enum PanelEventChecks {
             preconditionFailure("The opening must travel through an overshoot point.")
         }
         precondition(start == panel.size && opening.window.frame.contains(panel))
+        let container = opening.clipView.superview!
+        let thumbnail = container.convertToLayer(container.convert(opening.window.convertFromScreen(panel), from: nil))
+        let panelPosition = CGPoint(x: thumbnail.minX + thumbnail.width * clip.anchorPoint.x,
+                                    y: thumbnail.minY + thumbnail.height * clip.anchorPoint.y)
+        precondition(route[0].pointValue == panelPosition, "The preview must start at the panel's screen position.")
         precondition(route[1].pointValue == PreviewTransitionLayout.overshoot(from: route[0].pointValue, to: route[2].pointValue)
                      && route[1].pointValue != route[2].pointValue, "Overshoot must follow the incoming direction.")
         let fixedFrame = opening.window.frame
@@ -687,7 +1014,9 @@ enum PanelEventChecks {
         opening.dismiss(animated: true) { dismissed = true }
         precondition(opening.window.ignoresMouseEvents, "A fading preview must immediately release mouse input.")
         let returning = clip.animation(forKey: "preview.bounds.size") as? CABasicAnimation
-        precondition((returning?.toValue as? NSValue)?.sizeValue == panel.size,
+        let position = clip.animation(forKey: "preview.position") as? CABasicAnimation
+        precondition((returning?.toValue as? NSValue)?.sizeValue == panel.size
+                     && (position?.toValue as? NSValue)?.pointValue == panelPosition,
                      "Closing during the opening must target the original panel.")
 
         let replacement = PreviewPresentation(contentRect: rect, origin: origin, reduceMotion: true)
@@ -711,6 +1040,155 @@ enum PanelEventChecks {
         precondition(!cancelled.window.isVisible && !cancelled.isRevealed,
                      "Cancelling before the first frame must not reveal a late preview.")
         print("Passed native preview first-frame, panel transition, cancellation, replacement, and reduced-motion checks.")
+    }
+
+    @MainActor private static func checkRegionCaptureTransition(in screen: NSRect) {
+        let source = CGRect(x: screen.minX + 24, y: screen.minY + 24, width: 320, height: 192)
+        let target = makePanel(CGRect(x: screen.maxX - 216, y: screen.maxY - 176, width: 192, height: 128))
+        let surface = PanelSurface(frame: CGRect(origin: .zero, size: target.frame.size))
+        target.contentView = surface
+        target.orderFrontRegardless()
+        defer { target.close() }
+        surface.layoutSubtreeIfNeeded()
+        let view = surface.frameView
+        let destination = target.convertToScreen(surface.convert(surface.bounds, to: nil))
+        let selector = RegionSelector()
+        var result: RegionSelector.Selection?
+        let top = NSScreen.screens.first!.frame.maxY
+        let sourceFrame = CGRect(x: source.minX, y: top - source.maxY, width: source.width, height: source.height)
+        selector.select(frame: sourceFrame) {
+            result = $0
+        }
+        let picker = NSApp.windows.first { $0.isVisible && $0.contentView is RegionSurface }!
+        let drag = picker.contentView as! RegionSurface
+        let raw = CGRect(x: 315, y: 186, width: 5, height: 6)
+        let selected = picker.convertToScreen(drag.convert(raw, to: nil))
+        func event(_ type: NSEvent.EventType, _ point: CGPoint, in view: RegionSurface) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                               windowNumber: view.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        drag.mouseDown(with: event(.leftMouseDown, CGPoint(x: raw.maxX, y: raw.maxY), in: drag))
+        drag.mouseUp(with: event(.leftMouseUp, CGPoint(x: raw.minX, y: raw.minY), in: drag))
+        guard let result else { preconditionFailure("Releasing a valid reverse drag must commit a region.") }
+        let opening = result.transition
+        defer { opening.finish() }
+        precondition(!selector.isPresented && !picker.isVisible && opening.window.ignoresMouseEvents
+                     && !opening.window.canBecomeKey && !opening.window.isKeyWindow)
+        precondition(drag.outline.superlayer === opening.window.contentView?.layer,
+                     "Releasing the pointer must transfer the same selection outline.")
+        precondition(result.viewport.sourceRect(in: source.size).width > raw.width,
+                     "The selected edge must exercise minimum crop clamping.")
+
+        var buffer: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        precondition(CVPixelBufferCreate(nil, 192, 128, kCVPixelFormatType_32BGRA, attributes, &buffer) == kCVReturnSuccess)
+        let pixels = buffer!
+        let ioSurface = CVPixelBufferGetIOSurface(pixels)!.takeUnretainedValue()
+        IOSurfaceSetValue(ioSurface, kIOSurfaceICCProfile, CGColorSpace(name: CGColorSpace.sRGB)!.copyICCData()!)
+        var staleCallback = false
+        view.onFirstFrameRendered = { staleCallback = true }
+        view.displayCapture(pixels)
+        var finished = 0
+        opening.attach(to: surface) { finished += 1 }
+        CATransaction.flush()
+        processWindowEvents(for: 0.05)
+        precondition(!staleCallback && !opening.isRevealed && drag.outline.opacity == 1,
+                     "Committing a queued frame from the previous region must leave the outline waiting.")
+        let center = CGPoint(x: destination.midX, y: destination.midY)
+        wait("The real panel must still receive pointer input while waiting for a frame.") {
+            NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == target.windowNumber
+                && surface.target(atWindowPoint: target.convertPoint(fromScreen: center)) is PanelInput
+        }
+        let clock = opening.window.contentView!.layer!
+        let speed = clock.speed, offset = clock.timeOffset
+        let now = clock.convertTime(CACurrentMediaTime(), from: nil)
+        clock.speed = 0
+        clock.timeOffset = now
+        view.displayCapture(pixels)
+        wait("A fresh IOSurface must reveal the selected region.") { opening.isRevealed }
+        let expected = PreviewTransitionLayout(panel: destination, previewSize: source.size, viewport: result.viewport)!
+        func checkPreviewOrigin() {
+            let origin = QuickLookPreview.transitionOrigin(for: surface, previewSize: source.size, viewport: result.viewport)
+            precondition(origin?.thumbnail == expected.thumbnail && origin?.image == expected.image,
+                         "Space preview must open and return at the floating panel, preserving the selected crop.")
+        }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let canvas = opening.window.contentView!
+            let clip = view.superview!.layer!
+            guard view.window === opening.window, let leg = clip.animation(forKey: "region.transform") as? CABasicAnimation,
+                  let initial = (leg.fromValue as? NSValue)?.caTransform3DValue else {
+                preconditionFailure("The real frame view must travel on the click-through window.")
+            }
+            precondition(opening.window.frame.origin != target.frame.origin)
+            checkPreviewOrigin()
+            let sample = CALayer()
+            sample.bounds = clip.bounds
+            sample.position = clip.position
+            sample.anchorPoint = clip.anchorPoint
+            sample.transform = initial
+            let first = opening.window.convertToScreen(canvas.convert(canvas.convertFromLayer(sample.frame), to: nil))
+            precondition(abs(first.minX - selected.minX) < 0.01 && abs(first.minY - selected.minY) < 0.01
+                         && abs(first.width - raw.width) < 0.01 && abs(first.height - raw.height) < 0.01)
+            precondition(view.layer?.animation(forKey: "region.transform") != nil && leg.duration == 0.32)
+        }
+        clock.timeOffset = offset
+        clock.speed = speed
+        wait("The frame must return to the real floating panel.") { opening.isFinished }
+        precondition(finished == 1 && view.superview === surface && !opening.window.isVisible
+                     && target.convertToScreen(view.convert(view.bounds, to: nil)) == destination)
+        checkPreviewOrigin()
+
+        let quickCrop = Viewport(rect: CGRect(x: 0.125, y: 0.25, width: 0.5, height: 0.375))
+        guard let interrupted = RegionCaptureTransition(quickCapture: quickCrop, in: sourceFrame) else {
+            preconditionFailure("A quick capture on a visible screen must create a region transition.")
+        }
+        let quickStart = CGRect(x: source.minX + 40, y: source.minY + 72, width: 160, height: 72)
+        precondition(interrupted.window.frame == quickStart.insetBy(dx: -2, dy: -2) && interrupted.window.ignoresMouseEvents,
+                     "Quick capture must begin at the detected area and preserve pointer input.")
+        interrupted.attach(to: surface) {}
+        view.displayCapture(pixels)
+        wait("The next selection must be interruptible during its flight.") { interrupted.isRevealed }
+        interrupted.finish()
+        let reduced = RegionCaptureTransition(selection: selected, crop: selected, outline: CALayer(), reduceMotion: true)
+        reduced.attach(to: surface) {}
+        defer { reduced.finish() }
+        CATransaction.flush()
+        processWindowEvents(for: 0.35)
+        precondition(!reduced.isRevealed && !interrupted.window.isVisible)
+        view.displayCapture(pixels)
+        wait("Reduced motion must reveal the new frame in place.") { reduced.isRevealed }
+        precondition(view.superview === surface && view.layer?.animation(forKey: "region.transform") == nil)
+        wait("The in-place fade must complete.") { reduced.isFinished }
+        precondition(surface.layer?.opacity == 1 && view.layer?.contents as AnyObject? === ioSurface)
+
+        let pendingOutline = CALayer()
+        let pending = RegionCaptureTransition(selection: selected, crop: selected, outline: pendingOutline)
+        let background = target.backgroundColor
+        var completions = 0
+        pending.attach(to: surface) { completions += 1 }
+        precondition(surface.layer?.opacity == 0 && pending.window.isVisible)
+        wait("A suspended stream must not leave the real panel transparent.") { pending.isFinished }
+        precondition(!pending.window.isVisible && pendingOutline.superlayer == nil && surface.layer?.opacity == 1
+                     && target.backgroundColor == background && view.onFirstFrameRendered == nil && view.onRenderFailure == nil)
+        view.displayCapture(pixels)
+        CATransaction.flush()
+        processWindowEvents(for: 0.05)
+        pending.finish()
+        precondition(completions == 1 && !pending.isRevealed && view.superview === surface
+                     && view.layer?.contents as AnyObject? === ioSurface,
+                     "A late frame must display in place without restarting the transition.")
+        var cancelled = false
+        selector.select(frame: sourceFrame) { cancelled = $0 == nil }
+        let second = NSApp.windows.first { $0.isVisible && $0.contentView is RegionSurface }!
+        let partial = second.contentView as! RegionSurface
+        partial.mouseDown(with: event(.leftMouseDown, .zero, in: partial))
+        partial.mouseDragged(with: event(.leftMouseDragged, CGPoint(x: 20, y: 30), in: partial))
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                      windowNumber: second.windowNumber, context: nil, characters: "\u{1b}",
+                                      charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        partial.keyDown(with: escape)
+        precondition(cancelled && !selector.isPresented && !second.isVisible)
+        print("Passed region selection release, quick capture origin, crop mapping, stale-frame rejection, live-view handoff, cancellation and reduced-motion checks.")
     }
 
     @MainActor private static func checkCaptureDetection() {

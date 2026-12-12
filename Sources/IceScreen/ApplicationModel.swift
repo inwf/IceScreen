@@ -231,6 +231,7 @@ final class ApplicationModel: ObservableObject {
         selectionTask?.cancel()
         selectionTask = nil
         selector.cancel()
+        sessions.forEach { $0.dismissPendingRegionOutline() }
     }
 
     func receive(_ request: CaptureRequest, toggleExisting: Bool = false) {
@@ -291,7 +292,8 @@ final class ApplicationModel: ObservableObject {
                     ? try await SmartRegionCapture.detect(source: source, at: point)
                     : Viewport(rect: CGRect(x: x - 0.125, y: y - 0.125, width: 0.25, height: 0.25))
                 guard !Task.isCancelled, generation == captureGeneration || settings.value.multiWindow else { return }
-                start(source, viewport: viewport, intent: .region)
+                let transition = RegionCaptureTransition(quickCapture: viewport, in: source.frame)
+                start(source, viewport: viewport, intent: .region, transition: transition)
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
@@ -305,23 +307,23 @@ final class ApplicationModel: ObservableObject {
             throw RequestError.message(L10n.text("请先将来源窗口显示到当前桌面，再选择捕获区域。", "Show the source window on the current desktop before selecting a capture region."))
         }
         selector.select(frame: updated.frame) { [weak self] selection in
-            guard let self, let selection, generation == self.captureGeneration else { return }
-            self.start(updated, viewport: selection, intent: .region)
+            guard let selection else { return }
+            guard let self, generation == self.captureGeneration else { selection.transition.finish(); return }
+            self.start(updated, viewport: selection.viewport, intent: .region, transition: selection.transition)
         }
     }
 
-    func start(_ source: SCWindow, viewport: Viewport = .full, intent: PanelCaptureIntent = .window, toggleExisting: Bool = false) {
+    func start(_ source: SCWindow, viewport: Viewport = .full, intent: PanelCaptureIntent = .window,
+               toggleExisting: Bool = false, transition: RegionCaptureTransition? = nil) {
         let multiple = settings.value.multiWindow
         let siblings = sessions.filter { $0.source.windowID == source.windowID }
         for existing in siblings {
             switch intent.match(existing: existing.captureIntent, multiple: multiple, toggleExisting: toggleExisting) {
             case .ignore: continue
-            case .close: existing.close(); return
+            case .close: transition?.finish(); existing.close(); return
             case .reuse:
                 existing.regionNumber = intent == .region ? (existing.regionNumber ?? 1) : nil
-                existing.setViewport(viewport)
-                if existing.paused { existing.togglePaused() }
-                existing.panel.orderFrontRegardless()
+                existing.reuse(source: source, viewport: viewport, transition: transition)
                 return
             }
         }
@@ -360,7 +362,7 @@ final class ApplicationModel: ObservableObject {
         if settings.value.detectionNotifications && (session.idleDetection || session.changeDetection) {
             detectionActions.prepareNotifications()
         }
-        session.start()
+        session.start(transition: transition)
         updateMediaMonitoring()
         session.updateMedia(media.snapshots)
         startSessionMonitoring()

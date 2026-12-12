@@ -58,6 +58,14 @@ final class QuickLookPreview {
         }
     }
 
+    static func transitionOrigin(for surface: PanelSurface, previewSize: CGSize, viewport: Viewport) -> PreviewTransitionLayout? {
+        // During region capture the live frame temporarily belongs to another
+        // window. The surface stays at the panel's destination throughout.
+        guard let panel = surface.window else { return nil }
+        let rect = panel.convertToScreen(surface.convert(surface.bounds, to: nil))
+        return PreviewTransitionLayout(panel: rect, previewSize: previewSize, viewport: viewport)
+    }
+
     private func present(_ session: CaptureSession) {
         let screen = session.panel.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
         let sourceSize = session.currentSourceSize
@@ -66,9 +74,7 @@ final class QuickLookPreview {
         let size = CGSize(width: width, height: width / ratio)
         let rect = CGRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2,
                           width: size.width, height: size.height)
-        let thumbnail = session.surface.frameView
-        let panelRect = session.panel.convertToScreen(thumbnail.convert(thumbnail.bounds, to: nil))
-        let origin = PreviewTransitionLayout(panel: panelRect, previewSize: size, viewport: session.viewport)
+        let origin = Self.transitionOrigin(for: session.surface, previewSize: size, viewport: session.viewport)
         let transition = PreviewPresentation(contentRect: rect, origin: origin)
         let view = transition.frameView
         presentation = transition

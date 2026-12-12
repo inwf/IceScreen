@@ -157,13 +157,14 @@ enum PanelEventChecks {
         }
         assertBackground()
         lower.ignoresMouseEvents = true
-        settle()
-        precondition(PanelHitTesting.frontmost(at: point, among: panels) === upper,
-                     "A mouse-through background panel must not consume the hit target.")
+        wait("A mouse-through background panel must not consume the hit target.") {
+            PanelHitTesting.frontmost(at: point, among: panels) === upper
+        }
+        assertBackground()
         upper.orderOut(nil)
-        settle()
-        precondition(PanelHitTesting.frontmost(at: point, among: panels) == nil,
-                     "Hidden and mouse-through background panels must not receive hover actions.")
+        wait("Hidden and mouse-through background panels must not receive hover actions.") {
+            PanelHitTesting.frontmost(at: point, among: panels) == nil
+        }
         assertBackground()
         lower.ignoresMouseEvents = false
         let surface = PanelSurface(frame: NSRect(origin: .zero, size: frame.size))
@@ -225,12 +226,20 @@ enum PanelEventChecks {
                 if tree.count < 80 {
                     tree.append("\(type(of: node)) id=\(id ?? "-") frame=\(frame.map(NSStringFromRect) ?? "-")")
                 }
-                // Splitters can violate the navigation array's element type.
-                // Use untyped children and check each node above. Include skipped hosts.
+                // SwiftUI hosts may expose controls only in navigation order.
+                // Skip split views and read the Objective-C array without Swift's
+                // element cast. AppKit can include nonconforming dividers.
+                if !(node is NSSplitView), let object = full as? NSObject {
+                    let selector = #selector(NSAccessibilityProtocol.accessibilityChildrenInNavigationOrder)
+                    if object.responds(to: selector),
+                       let children = object.perform(selector)?.takeUnretainedValue() as? NSArray {
+                        for child in children { queue.append(child as AnyObject) }
+                    }
+                }
                 queue += (full?.accessibilityChildren() ?? []).map { $0 as AnyObject }
                 if let view = node as? NSView { queue += view.subviews.filter { !$0.isHiddenOrHasHiddenAncestor } }
             }
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            processWindowEvents(for: 0.02)
         } while Date() < deadline
         print("AX lookup failed for \(identifier), window=\(host.window?.windowNumber ?? -1), visible=\(host.window?.isVisible == true), host=\(host.frame)\n" + tree.joined(separator: "\n"))
         preconditionFailure("Missing on-screen accessibility element: \(identifier)")

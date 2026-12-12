@@ -225,9 +225,8 @@ enum PanelEventChecks {
                 if tree.count < 80 {
                     tree.append("\(type(of: node)) id=\(id ?? "-") frame=\(frame.map(NSStringFromRect) ?? "-")")
                 }
-                // SwiftUI's navigation children need only conform to NSAccessibilityElementProtocol.
-                // Also visit AppKit hosts which are skipped as elements in the accessibility hierarchy.
-                queue += (full?.accessibilityChildrenInNavigationOrder() ?? []).map { $0 as AnyObject }
+                // Splitters can violate the navigation array's element type.
+                // Use untyped children and check each node above. Include skipped hosts.
                 queue += (full?.accessibilityChildren() ?? []).map { $0 as AnyObject }
                 if let view = node as? NSView { queue += view.subviews.filter { !$0.isHiddenOrHasHiddenAncestor } }
             }
@@ -824,10 +823,28 @@ enum PanelEventChecks {
             preview.layoutSubtreeIfNeeded()
             precondition(abs(preview.surface.frame.width / preview.surface.frame.height - 2) < 0.001,
                          "An appearance change must keep the imported image.")
+            let sample = AppearanceSample.image(dark: true, language: preferences.language)
+            let originalSample = CVPixelBufferGetIOSurface(sample)!.takeUnretainedValue()
+            #if PANEL_EVENT_DIAGNOSTICS
+            preview.surface.frameView.simulateStillRenderFailure = true
+            #endif
             preview.update(preferences, original: false, dark: true)
+            precondition(layer.contents as AnyObject? === originalSample,
+                         "Reset must replace the imported image before enhancement finishes.")
             preview.layoutSubtreeIfNeeded()
             precondition(abs(preview.surface.frame.width / preview.surface.frame.height - 16.0 / 9) < 0.001,
                          "Restoring the example must restore its original aspect ratio.")
+            #if PANEL_EVENT_DIAGNOSTICS
+            wait("The preview must report failed enhancement.") { preview.surface.frameView.renderFailure != nil }
+            precondition(layer.contents as AnyObject? === originalSample,
+                         "Failed enhancement must leave the new sample visible.")
+            preview.surface.frameView.simulateStillRenderFailure = false
+            #endif
+            preview.update(preferences, original: false, dark: false)
+            wait("A later enhancement must replace the original sample.") {
+                guard let contents = layer.contents else { return false }
+                return preview.surface.frameView.renderFailure == nil && CFGetTypeID(contents as CFTypeRef) == CGImage.typeID
+            }
             let rotated = folder.appendingPathComponent("portrait.jpg")
             let jpeg = CGImageDestinationCreateWithURL(rotated as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
             CGImageDestinationAddImage(jpeg, context.makeImage()!, [kCGImagePropertyOrientation: 6] as CFDictionary)
@@ -1042,6 +1059,23 @@ enum PanelEventChecks {
         precondition(view.superview === surface && view.layer?.animation(forKey: "region.transform") == nil)
         wait("The in-place fade must complete.") { reduced.isFinished }
         precondition(surface.layer?.opacity == 1 && view.layer?.contents as AnyObject? === ioSurface)
+
+        let pendingOutline = CALayer()
+        let pending = RegionCaptureTransition(selection: selected, crop: selected, outline: pendingOutline)
+        let background = target.backgroundColor
+        var completions = 0
+        pending.attach(to: surface) { completions += 1 }
+        precondition(surface.layer?.opacity == 0 && pending.window.isVisible)
+        wait("A suspended stream must not leave the real panel transparent.") { pending.isFinished }
+        precondition(!pending.window.isVisible && pendingOutline.superlayer == nil && surface.layer?.opacity == 1
+                     && target.backgroundColor == background && view.onFirstFrameRendered == nil && view.onRenderFailure == nil)
+        view.displayCapture(pixels)
+        CATransaction.flush()
+        processWindowEvents(for: 0.05)
+        pending.finish()
+        precondition(completions == 1 && !pending.isRevealed && view.superview === surface
+                     && view.layer?.contents as AnyObject? === ioSurface,
+                     "A late frame must display in place without restarting the transition.")
         var cancelled = false
         selector.select(frame: sourceFrame) { cancelled = $0 == nil }
         let second = NSApp.windows.first { $0.isVisible && $0.contentView is RegionSurface }!

@@ -288,6 +288,9 @@ final class FrameView: NSView {
     private var captureSurface: IOSurfaceRef?
     private var current: CVPixelBuffer?
     private var stillFrame: AppearancePreviewFrame?
+    #if PANEL_EVENT_DIAGNOSTICS
+    var simulateStillRenderFailure = false
+    #endif
     private let inFlight = DispatchSemaphore(value: 2)
     private var frameGeneration = 0
     private var renderPending = false
@@ -341,6 +344,9 @@ final class FrameView: NSView {
             captureSurface = surface
         } else { captureSurface = nil }
         current = buffer
+        // Replace the previous source immediately, even if enhancement takes
+        // time or fails. Only the requested render should signal completion.
+        if stillFrame != nil { layer?.contents = captureSurface }
         render()
     }
 
@@ -393,9 +399,14 @@ final class FrameView: NSView {
         if let stillFrame {
             let scale = window.backingScaleFactor
             let size = CGSize(width: max(2, (bounds.width * scale).rounded()), height: max(2, (bounds.height * scale).rounded()))
-            stillFrame.render(at: size, enhancement: enhancement) { [weak self, enhancement] image in
-                guard let self, self.enhancement == enhancement, self.window?.isVisible == true else { return }
+            stillFrame.render(at: size, enhancement: enhancement) { [weak self, weak stillFrame, enhancement] image in
+                guard let self, let stillFrame, self.stillFrame === stillFrame,
+                      self.enhancement == enhancement, self.window?.isVisible == true else { return }
+                #if PANEL_EVENT_DIAGNOSTICS
+                let image = self.simulateStillRenderFailure ? nil : image
+                #endif
                 guard let image else {
+                    self.layer?.contents = self.captureSurface
                     self.renderFailure = L10n.text("无法绘制外观预览。", "The appearance preview could not be rendered.")
                     self.onRenderFailure?()
                     return

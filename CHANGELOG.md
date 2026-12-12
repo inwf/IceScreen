@@ -9,6 +9,8 @@
 
 ### Fixed
 
+- If region capture receives no frame within one second, the outline disappears and the floating panel controls become visible. A late frame appears in place.
+- Replacing a preview image or resetting the sample could leave the previous picture on screen while enhancement was pending or after it failed.
 - Switching to Appearance in Settings could skip the transition while the live preview was getting ready.
 - Fixed the settings sidebar highlight repeatedly slowing down and speeding up between rows when holding ↑ or ↓.
 
@@ -21,6 +23,8 @@
 
 ### 修复
 
+- 修复区域捕获迟迟没有首帧时选框残留、透明浮窗持续拦截点击的问题。等待 1 秒后恢复浮窗控件，迟到的画面直接在浮窗内显示。
+- 修复更换预览图片或恢复示例时，增强处理期间或失败后仍可能显示上一张图片的问题。
 - 修复从设置侧栏切到「外观」时，即时预览加载可能导致切页动画跳过的问题。
 - 修复在设置侧栏按住 ↑ 或 ↓ 时，高亮在各行之间移动忽快忽慢的问题。
 

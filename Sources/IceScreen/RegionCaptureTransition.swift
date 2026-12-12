@@ -42,6 +42,7 @@ final class RegionCaptureTransition {
     private var surfaceOpacity: Float = 1
     private let reduceMotion: Bool?
     private var completion: (() -> Void)?
+    private var firstFrameTimeout: Task<Void, Never>?
     private(set) var isRevealed = false
     private(set) var isFinished = false
     private static let curve = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
@@ -101,6 +102,12 @@ final class RegionCaptureTransition {
         surface.frameView.releaseFrame()
         surface.frameView.onFirstFrameRendered = { [weak self] in self?.reveal() }
         surface.frameView.onRenderFailure = { [weak self] in self?.finish() }
+        // A suspended stream can produce neither a complete frame nor an error.
+        // Restore the panel without stopping capture if the source is slow to resume.
+        firstFrameTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            self?.finish()
+        }
     }
 
     private func layerRect(_ screen: CGRect, in view: NSView) -> CGRect {
@@ -113,6 +120,8 @@ final class RegionCaptureTransition {
         let view = surface.frameView
         let destination = target.convertToScreen(view.convert(view.bounds, to: nil))
         guard target.isVisible, !destination.isEmpty else { finish(); return }
+        firstFrameTimeout?.cancel()
+        firstFrameTimeout = nil
         isRevealed = true
         let reduceMotion = self.reduceMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let duration = reduceMotion ? 0.15 : 0.32
@@ -182,6 +191,8 @@ final class RegionCaptureTransition {
     func finish() {
         guard !isFinished else { return }
         isFinished = true
+        firstFrameTimeout?.cancel()
+        firstFrameTimeout = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let surface {

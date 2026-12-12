@@ -10,7 +10,7 @@
 ### Fixed
 
 - Switching to Appearance in Settings could skip the transition while the live preview was getting ready.
-- Rapid Up or Down presses in the settings sidebar now carry the highlight toward the latest selection without stretching it again at every row.
+- Fixed the settings sidebar highlight repeatedly slowing down and speeding up between rows when holding ↑ or ↓.
 
 ---
 
@@ -22,7 +22,7 @@
 ### 修复
 
 - 修复从设置侧栏切到「外观」时，即时预览加载可能导致切页动画跳过的问题。
-- 在设置侧栏快速点按或按住 ↑、↓ 时，高亮会从当前位置移向最新选项，修复了逐行反复拉伸和起步的顿挫感。
+- 修复在设置侧栏按住 ↑ 或 ↓ 时，高亮在各行之间移动忽快忽慢的问题。
 
 ## 1.2.16 — 2026-12-07
 

@@ -14,17 +14,23 @@ public struct SettingsPageMotion: Sendable {
 
     public var sidebarDuration: TimeInterval {
         if reduceMotion { return 0.15 }
-        if let arrowInterval { return min(0.12, max(0.055, arrowInterval * 1.5)) }
+        if let arrowInterval { return min(0.27, max(0.025, arrowInterval * 1.5)) }
         return keyboard ? Self.singleKeyDuration : 0.28
     }
+
+    public var isRepeatingArrow: Bool { arrowInterval != nil }
 
     public func frames(from start: CGRect, to end: CGRect, velocity: CGFloat?) -> [CGRect] {
         let distance = end.midY - start.midY
         let slope: CGFloat?
         if arrowInterval == nil { slope = nil }
         else if let velocity, distance != 0 { slope = min(3, max(0, velocity * sidebarDuration / distance)) }
-        else { slope = 2 }
-        return (0...32).map { Self.selectionFrame(from: start, to: end, at: CGFloat($0) / 32, initialSlope: slope) }
+        else { slope = 0 }
+        // Include exact samples at both ramp boundaries and the repeat time.
+        let steps = slope == nil ? 32 : 48
+        return (0...steps).map {
+            Self.selectionFrame(from: start, to: end, at: CGFloat($0) / CGFloat(steps), initialSlope: slope)
+        }
     }
 
     // The leading edge leaves first and the trailing edge arrives last. Cap the
@@ -43,9 +49,20 @@ public struct SettingsPageMotion: Sendable {
         let travel: CGFloat
         let height: CGFloat
         if let initialSlope {
-            // A monotone cubic carries the current speed into the next row and lands at rest.
-            // Return any existing stretch to the row height just once during a run of arrows.
-            travel = ease(progress) + initialSlope * progress * (1 - progress) * (1 - progress)
+            // A repeat arrives at 2/3 of the animation. Match the incoming
+            // speed, cruise through that handoff, then brake only if uninterrupted.
+            // The two ramps each contribute half their duration at cruise speed.
+            let ramp: CGFloat = 5 / 12
+            let brake: CGFloat = 1 / 4
+            let cruise = (1 - initialSlope * ramp / 2) / (1 - (ramp + brake) / 2)
+            if progress < ramp {
+                travel = progress * (initialSlope + (cruise - initialSlope) * progress / (2 * ramp))
+            } else if progress <= 1 - brake {
+                travel = 1 - cruise * (1 - progress - brake / 2)
+            } else {
+                let remaining = 1 - progress
+                travel = 1 - cruise * remaining * remaining / (2 * brake)
+            }
             height = start.height + (end.height - start.height) * travel
         } else {
             let leading = ease(progress / 0.85)
@@ -71,10 +88,13 @@ public struct SettingsArrowSequence: Sendable {
     public mutating func interval(at press: TimeInterval?, systemRepeat: TimeInterval?) -> TimeInterval? {
         defer { lastPress = press }
         guard let press else { return nil }
+        // The first repeat follows the system key delay. Subsequent event
+        // timestamps can bunch together while a detail page is being rendered.
+        if let systemRepeat, systemRepeat > 0 { return systemRepeat }
         if let lastPress {
             let elapsed = press - lastPress
             if (0..<SettingsPageMotion.singleKeyDuration).contains(elapsed) { return elapsed }
         }
-        return systemRepeat
+        return nil
     }
 }

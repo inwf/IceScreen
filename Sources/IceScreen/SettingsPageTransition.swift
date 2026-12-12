@@ -114,6 +114,10 @@ final class SettingsSidebarMotion: ObservableObject {
     }
 
     func move(from oldPage: SettingsPage, to newPage: SettingsPage, motion: SettingsPageMotion) {
+        // On repeat the previous highlight keeps moving while SwiftUI mounts
+        // the page. Anchor its replacement to the sample time, so the next
+        // commit doesn't replay an already displayed part of the movement.
+        let sampleTime = motion.isRepeatingArrow ? CACurrentMediaTime() : nil
         let displayed = flight?.presentationSample()
         stopFlight()
         guard !motion.reduceMotion, let source = anchors[oldPage]?.marker?.row,
@@ -180,8 +184,10 @@ final class SettingsSidebarMotion: ObservableObject {
                 return NSValue(caTransform3D: CATransform3DConcat(moving.transform, transform))
             }
             animation.duration = flight.duration
-            // Leave beginTime at zero so both layers start at transaction commit,
-            // after SwiftUI has mounted the destination page.
+            // A fresh click or single key still starts at transaction commit.
+            if let sampleTime {
+                animation.beginTime = moving.convertTime(sampleTime, from: nil)
+            }
             animation.timingFunction = CAMediaTimingFunction(name: .linear)
             moving.add(animation, forKey: Self.animationKey)
         }

@@ -8,17 +8,49 @@ final class SettingsPageMotionTests: XCTestCase {
         XCTAssertEqual(arrows.interval(at: 1.05, systemRepeat: nil)!, 0.05, accuracy: 1e-10)
         XCTAssertNil(arrows.interval(at: 2, systemRepeat: nil))
         XCTAssertEqual(arrows.interval(at: 2.45, systemRepeat: 0.04), 0.04)
-        XCTAssertEqual(arrows.interval(at: 2.49, systemRepeat: 0.03)!, 0.04, accuracy: 1e-10)
+        XCTAssertEqual(arrows.interval(at: 2.49, systemRepeat: 0.03)!, 0.03, accuracy: 1e-10)
         XCTAssertNil(arrows.interval(at: nil, systemRepeat: nil))
         XCTAssertNil(arrows.interval(at: 2.50, systemRepeat: nil))
         XCTAssertEqual(arrows.interval(at: 2.50, systemRepeat: nil), 0)
 
         XCTAssertEqual(SettingsPageMotion(keyboard: false, reduceMotion: false).sidebarDuration, 0.28)
         XCTAssertEqual(SettingsPageMotion(keyboard: true, reduceMotion: false).sidebarDuration, 0.19)
-        XCTAssertEqual(SettingsPageMotion(keyboard: true, reduceMotion: false, arrowInterval: 0).sidebarDuration, 0.055)
+        XCTAssertEqual(SettingsPageMotion(keyboard: true, reduceMotion: false, arrowInterval: 0).sidebarDuration, 0.025)
         XCTAssertEqual(SettingsPageMotion(keyboard: true, reduceMotion: false, arrowInterval: 0.05).sidebarDuration, 0.075, accuracy: 1e-10)
-        XCTAssertEqual(SettingsPageMotion(keyboard: true, reduceMotion: false, arrowInterval: 0.18).sidebarDuration, 0.12)
+        XCTAssertEqual(SettingsPageMotion(keyboard: true, reduceMotion: false, arrowInterval: 0.18).sidebarDuration, 0.27)
         XCTAssertEqual(SettingsPageMotion(keyboard: true, reduceMotion: true, arrowInterval: 0.04).sidebarDuration, 0.15)
+    }
+
+    func testHoldingEitherArrowKeepsCruisingUntilRepeatsStop() {
+        // After the initial key delay the first step has settled. Sample the
+        // moving frames between repeat events, including both sides of each handoff.
+        for interval in [1.0 / 60, 1.0 / 30, 0.04, 0.08, 0.10] {
+            for step in [-28.0, 28.0] {
+                var arrows = SettingsArrowSequence()
+                XCTAssertNil(arrows.interval(at: 0, systemRepeat: nil))
+                var start = CGRect(x: 0, y: 200, width: 200, height: 24)
+                var target = start
+                var velocity: CGFloat?
+                for index in 0..<5 {
+                    let timestamp = 0.5 + Double(index) * interval
+                    let cadence = arrows.interval(at: timestamp, systemRepeat: interval)
+                    let motion = SettingsPageMotion(keyboard: true, reduceMotion: false, arrowInterval: cadence)
+                    target = target.offsetBy(dx: 0, dy: step)
+                    let frames = motion.frames(from: start, to: target, velocity: velocity)
+                    let dt = motion.sidebarDuration / Double(frames.count - 1)
+                    let handoff = Int((interval / dt).rounded())
+                    XCTAssertEqual(frames.first, start)
+                    XCTAssertEqual(frames.last, target)
+                    let speeds = zip(frames, frames.dropFirst()).map { ($1.midY - $0.midY) / dt }
+                    let cruise = step / interval
+                    let moving = speeds[(index == 0 ? 3 * handoff / 4 : 0)..<handoff]
+                    XCTAssertLessThan(moving.map { abs($0 / cruise - 1) }.max()!, 0.02)
+                    XCTAssertLessThan(abs(speeds.last! / cruise), 0.06)
+                    start = frames[handoff]
+                    velocity = CGFloat(speeds[handoff - 1])
+                }
+            }
+        }
     }
 
     func testSameDirectionRetargetCarriesSpeedInBothCoordinateDirections() {

@@ -592,8 +592,10 @@ enum PanelEventChecks {
             for down in [true, false] {
                 let pages = down ? SettingsPage.allCases : Array(SettingsPage.allCases.reversed())
                 for (index, page) in pages.dropFirst().enumerated() {
-                    timestamp += 0.04
-                    sendArrow(down: down, repeating: !down && index > 0, at: timestamp)
+                    let repeating = index > 0
+                    let interval = repeating ? NSEvent.keyRepeatInterval : 0.04
+                    timestamp += interval
+                    sendArrow(down: down, repeating: repeating, at: timestamp)
                     wait("An arrow must select the next real page immediately.") { controller.state.selection == page }
                     let row = anchor(page).row!
                     let target = list.convert(row.bounds, from: row)
@@ -603,15 +605,22 @@ enum PanelEventChecks {
                         continue
                     }
                     let firstStep = down && index == 0
-                    precondition(abs(leg.duration - (firstStep ? 0.19 : 0.06)) < 0.0001)
+                    let expected = SettingsPageMotion(keyboard: true, reduceMotion: false, arrowInterval: firstStep ? nil : interval)
+                    precondition(abs(leg.duration - expected.sidebarDuration) < 0.0001)
                     precondition(coincides(keyframe(row, leg), shown), "Repeated arrows must take over the visible highlight.")
-                    let mid = keyframe(row, leg, at: (leg.values!.count - 1) / 2)
+                    let steps = leg.values!.count - 1
+                    let sample = firstStep ? steps / 2 : steps * 2 / 3
+                    let mid = keyframe(row, leg, at: sample)
                     if !firstStep {
+                        let before = keyframe(row, leg, at: sample - 1)
+                        let after = keyframe(row, leg, at: sample + 1)
+                        precondition(abs((mid.midY - before.midY) - (after.midY - mid.midY)) < 0.001,
+                                     "The native highlight must cruise through the repeat boundary.")
                         precondition(mid.height <= max(shown.height, target.height) + 0.01)
                         precondition(mid.midY >= min(shown.midY, target.midY) - 0.01 && mid.midY <= max(shown.midY, target.midY) + 0.01)
                     }
                     CATransaction.flush()
-                    clock.timeOffset += leg.duration / 2
+                    clock.timeOffset += leg.duration * Double(sample) / Double(steps)
                     CATransaction.flush()
                     wait("The retargeted highlight must actually reach the sampled frame.") {
                         guard let visible = row.layer?.presentation() else { return false }

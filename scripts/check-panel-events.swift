@@ -262,8 +262,12 @@ enum PanelEventChecks {
         func find(_ view: NSView) -> NSRect? {
             guard !view.isHiddenOrHasHiddenAncestor else { return nil }
             if let marker = view as? SettingsControlMarkerView, marker.markerID == identifier,
-               marker.window === window, !marker.visibleRect.isEmpty {
-                return marker.convert(marker.visibleRect, to: nil)
+               marker.window === window {
+                // On macOS 14+ an unclipped view's visibleRect can span its entire
+                // hosting column. Only the part inside the control is clickable.
+                let visible = marker.bounds.intersection(marker.visibleRect)
+                guard !visible.isEmpty else { return nil }
+                return marker.convert(visible, to: nil)
             }
             for child in view.subviews {
                 if let frame = find(child) { return frame }

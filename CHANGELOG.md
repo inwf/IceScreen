@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.17 — 2026-12-12
 
 ### Changed
 
@@ -9,11 +9,11 @@
 
 ### Fixed
 
-- Pressing Space while a captured region moved into its panel could make the preview open and close offscreen.
+- Pressing Space while a captured region moves into its panel now opens and closes the preview at the panel’s position.
 - If region capture receives no frame within one second, the outline disappears and the floating panel controls become visible. A late frame appears in place.
-- Replacing a preview image or resetting the sample could leave the previous picture on screen while enhancement was pending or after it failed.
-- Switching to Appearance in Settings could skip the transition while the live preview was getting ready.
-- Fixed the settings sidebar highlight repeatedly slowing down and speeding up between rows when holding ↑ or ↓.
+- Replacing a preview image or resetting the sample now shows the new image immediately, even if enhancement takes time or fails.
+- Switching to Appearance in Settings now animates even while the live preview is loading.
+- The settings sidebar highlight now moves at a steady speed when you hold ↑ or ↓.
 
 ---
 
@@ -24,7 +24,7 @@
 
 ### 修复
 
-- 修复捕获区域移入浮窗时按空格，预览可能从屏幕外展开并收回到屏幕外的问题。
+- 捕获区域移入浮窗时按空格，预览现在会从浮窗所在位置展开，关闭时收回到原位。
 - 修复区域捕获迟迟没有首帧时选框残留、透明浮窗持续拦截点击的问题。等待 1 秒后恢复浮窗控件，迟到的画面直接在浮窗内显示。
 - 修复更换预览图片或恢复示例时，增强处理期间或失败后仍可能显示上一张图片的问题。
 - 修复从设置侧栏切到「外观」时，即时预览加载可能导致切页动画跳过的问题。

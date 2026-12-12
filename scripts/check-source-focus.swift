@@ -463,6 +463,12 @@ enum SourceFocusChecks {
 
     @MainActor private static func checkTerminalFullScreen(in directory: URL, settings: SettingsStore) async throws {
         print("Checking actual Terminal return from a full-screen Space.")
+        // Local AppKit clicks do not move the physical pointer. Keep it away
+        // from the menu bar and hot corners throughout both Space changes.
+        let originalPointer = CGEvent(source: nil)!.location
+        let display = CGDisplayBounds(CGMainDisplayID())
+        CGWarpMouseCursorPosition(CGPoint(x: display.midX, y: display.midY))
+        defer { CGWarpMouseCursorPosition(originalPointer) }
         let terminalConfiguration = NSWorkspace.OpenConfiguration()
         terminalConfiguration.createsNewApplicationInstance = true
         let terminal = try await NSWorkspace.shared.openApplication(

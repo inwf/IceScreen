@@ -1099,6 +1099,12 @@ enum PanelEventChecks {
         clock.timeOffset = now
         view.displayCapture(pixels)
         wait("A fresh IOSurface must reveal the selected region.") { opening.isRevealed }
+        let expected = PreviewTransitionLayout(panel: destination, previewSize: source.size, viewport: result.viewport)!
+        func checkPreviewOrigin() {
+            let origin = QuickLookPreview.transitionOrigin(for: surface, previewSize: source.size, viewport: result.viewport)
+            precondition(origin?.thumbnail == expected.thumbnail && origin?.image == expected.image,
+                         "Space preview must open and return at the floating panel, preserving the selected crop.")
+        }
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let canvas = opening.window.contentView!
             let clip = view.superview!.layer!
@@ -1106,6 +1112,8 @@ enum PanelEventChecks {
                   let initial = (leg.fromValue as? NSValue)?.caTransform3DValue else {
                 preconditionFailure("The real frame view must travel on the click-through window.")
             }
+            precondition(opening.window.frame.origin != target.frame.origin)
+            checkPreviewOrigin()
             let sample = CALayer()
             sample.bounds = clip.bounds
             sample.position = clip.position
@@ -1121,6 +1129,7 @@ enum PanelEventChecks {
         wait("The frame must return to the real floating panel.") { opening.isFinished }
         precondition(finished == 1 && view.superview === surface && !opening.window.isVisible
                      && target.convertToScreen(view.convert(view.bounds, to: nil)) == destination)
+        checkPreviewOrigin()
 
         let quickCrop = Viewport(rect: CGRect(x: 0.125, y: 0.25, width: 0.5, height: 0.375))
         guard let interrupted = RegionCaptureTransition(quickCapture: quickCrop, in: sourceFrame) else {

@@ -9,6 +9,12 @@ import Darwin
 enum SourceFocusChecks {
     @MainActor private final class FixtureWindows: NSObject, NSWindowDelegate {
         var windows: [NSWindow] = []
+        static let fullScreenTitle = "IceScreen focus check – full screen ready"
+
+        func windowDidEnterFullScreen(_ notification: Notification) {
+            // AXFullScreen can become true before AppKit finishes the transition.
+            (notification.object as? NSWindow)?.title = Self.fullScreenTitle
+        }
 
         func windowWillClose(_ notification: Notification) {
             guard let window = notification.object as? NSWindow else {
@@ -573,13 +579,22 @@ enum SourceFocusChecks {
                 && WindowActivation.windowID(of: focusedWindow(video)) == videoSource.windowID
         }
         var requestedFixtureFocus = false
+        var focusedSince: ContinuousClock.Instant?
         try await wait("confirm_fullscreen_space") {
+            let previousFocus = focusedSince
+            focusedSince = nil
             let videoVisible = try WindowActivation.isOnVisibleSpace(videoSource.windowID)
             let sourceVisible = try WindowActivation.isOnVisibleSpace(source.windowID)
             guard try isFullScreen(videoElement), videoVisible, isOnScreen(videoSource.windowID),
+                  try read(videoElement, kAXTitleAttribute) as? String == FixtureWindows.fullScreenTitle,
                   !sourceVisible, !isOnScreen(source.windowID), session.panel.isOnActiveSpace,
                   isOnScreen(CGWindowID(session.panel.windowNumber)) else { return false }
-            if try fixtureHasFocus() { return true }
+            // System notifications can briefly take focus as the new Space opens.
+            if try fixtureHasFocus() {
+                let start = previousFocus ?? .now
+                focusedSince = start
+                return start.duration(to: .now) >= .milliseconds(500)
+            }
             if !requestedFixtureFocus {
                 requestedFixtureFocus = true
                 NativeFocusDiagnostics.snapshot("recover_fullscreen_fixture_focus")

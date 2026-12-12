@@ -14,6 +14,7 @@
 - Replacing a preview image or resetting the sample now shows the new image immediately, even if enhancement takes time or fails.
 - Switching to Appearance in Settings now animates even while the live preview is loading.
 - The settings sidebar highlight now moves at a steady speed when you hold ↑ or ↓.
+- Returning to a full-screen window from a floating panel could leave keyboard focus on another window of the same app.
 
 ---
 
@@ -29,6 +30,7 @@
 - 修复更换预览图片或恢复示例时，增强处理期间或失败后仍可能显示上一张图片的问题。
 - 修复从设置侧栏切到「外观」时，即时预览加载可能导致切页动画跳过的问题。
 - 修复在设置侧栏按住 ↑ 或 ↓ 时，高亮在各行之间移动忽快忽慢的问题。
+- 修复从浮窗返回全屏窗口时，键盘焦点可能留在同一应用其他窗口的问题。
 
 ## 1.2.16 — 2026-12-07
 

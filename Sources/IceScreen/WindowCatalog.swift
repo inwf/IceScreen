@@ -125,6 +125,7 @@ final class WindowCatalog: ObservableObject {
         }
         var progress = SourceFocusProgress(processID: pid, windowID: windowID,
                                           startedAt: ProcessInfo.processInfo.systemUptime)
+        var requestedExactSpace = false
         var pendingOperation = ""
         while true {
             try Task.checkCancellation()
@@ -144,9 +145,17 @@ final class WindowCatalog: ObservableObject {
                     if observation.hidden {
                         try set(root, kAXHiddenAttribute, kCFBooleanFalse, operation: L10n.text("显示来源应用", "Show source app"))
                     }
-                    // WindowServer 可以先改变前台 PID；桌面切换仍需应用激活，且不依赖 AXWindows。
                     if progress.requiresApplicationActivation(for: observation) {
-                        let accepted = app.activate(options: [.activateAllWindows])
+                        // Activating all windows first can give keyboard focus to a sibling
+                        // on the current desktop while switching to the retained window's Space.
+                        let targetSpaceFirst = !requestedExactSpace && !observation.onVisibleSpace
+                            && !observation.hidden && reference.retainedElement != nil
+                        if targetSpaceFirst {
+                            requestedExactSpace = true
+                            try WindowActivation.bringForward(processID: pid, windowID: windowID)
+                        }
+                        // Keep application activation for missing AX windows and stalled Space changes.
+                        let accepted = app.activate(options: targetSpaceFirst ? [] : [.activateAllWindows])
                         Self.focusLog.debug("Application activation: accepted=\(accepted), PID=\(pid), window=\(windowID), visibleSpace=\(observation.onVisibleSpace), hidden=\(observation.hidden)")
                     }
                 }

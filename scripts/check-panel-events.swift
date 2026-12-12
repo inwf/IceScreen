@@ -999,6 +999,11 @@ enum PanelEventChecks {
             preconditionFailure("The opening must travel through an overshoot point.")
         }
         precondition(start == panel.size && opening.window.frame.contains(panel))
+        let container = opening.clipView.superview!
+        let thumbnail = container.convertToLayer(container.convert(opening.window.convertFromScreen(panel), from: nil))
+        let panelPosition = CGPoint(x: thumbnail.minX + thumbnail.width * clip.anchorPoint.x,
+                                    y: thumbnail.minY + thumbnail.height * clip.anchorPoint.y)
+        precondition(route[0].pointValue == panelPosition, "The preview must start at the panel's screen position.")
         precondition(route[1].pointValue == PreviewTransitionLayout.overshoot(from: route[0].pointValue, to: route[2].pointValue)
                      && route[1].pointValue != route[2].pointValue, "Overshoot must follow the incoming direction.")
         let fixedFrame = opening.window.frame
@@ -1009,7 +1014,9 @@ enum PanelEventChecks {
         opening.dismiss(animated: true) { dismissed = true }
         precondition(opening.window.ignoresMouseEvents, "A fading preview must immediately release mouse input.")
         let returning = clip.animation(forKey: "preview.bounds.size") as? CABasicAnimation
-        precondition((returning?.toValue as? NSValue)?.sizeValue == panel.size,
+        let position = clip.animation(forKey: "preview.position") as? CABasicAnimation
+        precondition((returning?.toValue as? NSValue)?.sizeValue == panel.size
+                     && (position?.toValue as? NSValue)?.pointValue == panelPosition,
                      "Closing during the opening must target the original panel.")
 
         let replacement = PreviewPresentation(contentRect: rect, origin: origin, reduceMotion: true)

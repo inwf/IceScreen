@@ -270,7 +270,7 @@ enum PanelEventChecks {
             }
             return nil
         }
-        // Let the incoming page settle before dispatching a single click.
+        // Let the incoming page settle before activating its control.
         processWindowEvents(for: 0.3)
         let deadline = Date().addingTimeInterval(10)
         repeat {
@@ -279,14 +279,31 @@ enum PanelEventChecks {
                 precondition(window.isVisible && window.frame.intersects(window.convertToScreen(frame)),
                              "The selected page must expose \(identifier) in the settings window.")
                 let point = NSPoint(x: frame.midX, y: frame.midY)
+                let hit = host.hitTest(host.superview?.convert(point, from: nil) ?? point)
+                let element = host.accessibilityHitTest(window.convertPoint(toScreen: point)) as? any NSAccessibilityProtocol
+                print("Settings control \(identifier) frame=\(frame) hit=\(String(describing: hit)) AX=\(String(describing: element?.accessibilityRole()))")
+                // Native buttons track the physical pointer when handling mouseDown.
+                // Use AppKit's activation API so the check can leave the cursor alone.
+                var candidate = hit
+                while let view = candidate {
+                    if let button = view as? NSButton {
+                        precondition(button.isEnabled)
+                        button.performClick(nil)
+                        return
+                    }
+                    candidate = view.superview
+                }
+                if let element, [.button, .link].contains(element.accessibilityRole()),
+                   element.accessibilityPerformPress() { return }
+                // A plain SwiftUI button may be drawn directly by the hosting view.
                 func mouse(_ type: NSEvent.EventType) -> NSEvent {
                     NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                        context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
                 }
-                // AppKit buttons can start a tracking loop during mouseDown.
+                let down = mouse(.leftMouseDown)
                 NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
-                NSApp.postEvent(mouse(.leftMouseDown), atStart: true)
+                NSApp.sendEvent(down)
                 processWindowEvents(for: 0.1)
                 return
             }

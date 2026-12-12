@@ -201,6 +201,9 @@ struct DefaultValueSlider: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    #if PANEL_EVENT_DIAGNOSTICS
+                    .background { SettingsControlMarker(identifier: "appearance.default.\(id)").allowsHitTesting(false).accessibilityHidden(true) }
+                    #endif
                     .offset(x: origin)
                     .help(L10n.text("恢复\(title)默认值：\(format(defaultValue))", "Reset \(title) to \(format(defaultValue))"))
                     .accessibilityLabel(L10n.text("恢复\(title)默认值", "Reset \(title) to default"))

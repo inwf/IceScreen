@@ -371,6 +371,13 @@ struct SettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
             Link(L10n.text("GitHub 项目主页", "View on GitHub"), destination: URL(string: "https://github.com/inwf/IceScreen")!)
                 .accessibilityIdentifier("about.github")
+                #if PANEL_EVENT_DIAGNOSTICS
+                .background { SettingsControlMarker(identifier: "about.github").allowsHitTesting(false).accessibilityHidden(true) }
+                .environment(\.openURL, OpenURLAction { url in
+                    SettingsControlMarker.openedURL = url
+                    return .handled
+                })
+                #endif
             Spacer()
             VStack(spacing: 4) {
                 Text(L10n.text("版权所有 © 2026 IceScreen 贡献者", "Copyright © 2026 IceScreen contributors"))

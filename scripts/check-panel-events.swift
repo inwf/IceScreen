@@ -9,6 +9,28 @@ import UniformTypeIdentifiers
 import Darwin
 import Combine
 
+// In-process AX queries can return untagged SwiftUI controls on macOS 26.
+// Measure the actual control in the diagnostic build, then click it through AppKit.
+final class SettingsControlMarkerView: NSView {
+    var markerID = ""
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+struct SettingsControlMarker: NSViewRepresentable {
+    static var openedURL: URL?
+    let identifier: String
+
+    func makeNSView(context: Context) -> SettingsControlMarkerView {
+        let view = SettingsControlMarkerView(frame: .zero)
+        view.markerID = identifier
+        return view
+    }
+
+    func updateNSView(_ view: SettingsControlMarkerView, context: Context) {
+        view.markerID = identifier
+    }
+}
+
 @main
 enum PanelEventChecks {
     @MainActor static func main() {
@@ -226,16 +248,6 @@ enum PanelEventChecks {
                 if tree.count < 80 {
                     tree.append("\(type(of: node)) id=\(id ?? "-") frame=\(frame.map(NSStringFromRect) ?? "-")")
                 }
-                // SwiftUI hosts may expose controls only in navigation order.
-                // Skip split views and read the Objective-C array without Swift's
-                // element cast. AppKit can include nonconforming dividers.
-                if !(node is NSSplitView), let object = full as? NSObject {
-                    let selector = #selector(NSAccessibilityProtocol.accessibilityChildrenInNavigationOrder)
-                    if object.responds(to: selector),
-                       let children = object.perform(selector)?.takeUnretainedValue() as? NSArray {
-                        for child in children { queue.append(child as AnyObject) }
-                    }
-                }
                 queue += (full?.accessibilityChildren() ?? []).map { $0 as AnyObject }
                 if let view = node as? NSView { queue += view.subviews.filter { !$0.isHiddenOrHasHiddenAncestor } }
             }
@@ -243,6 +255,44 @@ enum PanelEventChecks {
         } while Date() < deadline
         print("AX lookup failed for \(identifier), window=\(host.window?.windowNumber ?? -1), visible=\(host.window?.isVisible == true), host=\(host.frame)\n" + tree.joined(separator: "\n"))
         preconditionFailure("Missing on-screen accessibility element: \(identifier)")
+    }
+
+    @MainActor private static func clickSettingsControl(in window: NSWindow, identifier: String) {
+        let host = window.contentView!
+        func find(_ view: NSView) -> NSRect? {
+            guard !view.isHiddenOrHasHiddenAncestor else { return nil }
+            if let marker = view as? SettingsControlMarkerView, marker.markerID == identifier,
+               marker.window === window, !marker.visibleRect.isEmpty {
+                return marker.convert(marker.visibleRect, to: nil)
+            }
+            for child in view.subviews {
+                if let frame = find(child) { return frame }
+            }
+            return nil
+        }
+        // Let the incoming page settle before dispatching a single click.
+        processWindowEvents(for: 0.3)
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            host.layoutSubtreeIfNeeded()
+            if let frame = find(host) {
+                precondition(window.isVisible && window.frame.intersects(window.convertToScreen(frame)),
+                             "The selected page must expose \(identifier) in the settings window.")
+                let point = NSPoint(x: frame.midX, y: frame.midY)
+                func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                       context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
+                }
+                // AppKit buttons can start a tracking loop during mouseDown.
+                NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+                NSApp.postEvent(mouse(.leftMouseDown), atStart: true)
+                processWindowEvents(for: 0.1)
+                return
+            }
+            processWindowEvents(for: 0.02)
+        } while Date() < deadline
+        preconditionFailure("Missing rendered settings control marker: \(identifier)")
     }
 
     @MainActor private static func checkHintPlacement(in source: FloatingPanel, assertBackground: () -> Void) {
@@ -642,8 +692,11 @@ enum PanelEventChecks {
         }
         choose(.media)
         choose(.about)
-        let link = renderedAXFrame(in: window.contentView!, identifier: "about.github")
-        precondition(window.frame.intersects(link), "After rapid selection, the last page must expose its real controls.")
+        SettingsControlMarker.openedURL = nil
+        clickSettingsControl(in: window, identifier: "about.github")
+        wait("After rapid selection the About link must open the project page.") {
+            SettingsControlMarker.openedURL?.absoluteString == "https://github.com/inwf/IceScreen"
+        }
         choose(.general)
         motion.move(from: .about, to: .general, motion: reduced)
         precondition(selectionAnimation(origin) == nil && selectionAnimation(destination) == nil)
@@ -660,11 +713,14 @@ enum PanelEventChecks {
             precondition(controller.state.selection == .floatingWindows && rebuilt.selectedRow == rebuilt.row(for: selected))
             precondition(selectionAnimation(selected.row!) == nil, "A language rebuild must settle the native highlight.")
         }
+        store.value.cornerRadius = 3
         precondition(window.makeFirstResponder(table(for: anchor(.floatingWindows))))
         sendArrow(down: true)
         wait("Down Arrow must reopen Appearance.") { controller.state.selection == .appearance }
-        let appearanceControl = renderedAXFrame(in: window.contentView!, identifier: "appearance.default.cornerRadius")
-        precondition(window.frame.intersects(appearanceControl))
+        clickSettingsControl(in: window, identifier: "appearance.default.cornerRadius")
+        wait("The Appearance button must reset the corner radius after keyboard navigation.") {
+            store.value.cornerRadius == Preferences().cornerRadius
+        }
         print("Passed settings sidebar geometry, Appearance navigation and reversal, detail animation timing, controls, reduced motion, keyboard repeats, and bilingual checks.")
     }
 

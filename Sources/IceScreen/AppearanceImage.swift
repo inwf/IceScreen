@@ -26,16 +26,24 @@ struct AppearanceImage {
     }
 
     static func load(from url: URL) throws -> AppearanceImage {
+        try Task.checkCancellation()
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            throw ImageError.unreadable
+        }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let limit = AppearancePreviewSizing.thumbnailLimit(
+            width: properties?[kCGImagePropertyPixelWidth] as? Int ?? 0,
+            height: properties?[kCGImagePropertyPixelHeight] as? Int ?? 0,
+            orientation: properties?[kCGImagePropertyOrientation] as? Int ?? 1)
         try Task.checkCancellation()
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1024,
-                kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary) else { throw ImageError.unreadable }
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: limit,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary) else { throw ImageError.unreadable }
         try Task.checkCancellation()
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         guard let buffer = makeBuffer(width: image.width, height: image.height, colorSpace: colorSpace) else { throw ImageError.allocation }
@@ -69,6 +77,14 @@ final class AppearanceImageStore: ObservableObject {
     @Published private(set) var isLoading = false
     @Published var error: String?
     @Published private(set) var hasSelection = false
+    // ImageIO can finish an in-progress decode after cancellation. Serialize
+    // requests so rapid replacements never decode several large files at once.
+    private actor Decoder {
+        func decode(_ url: URL) throws -> AppearanceImage {
+            try autoreleasepool { try AppearanceImage.load(from: url) }
+        }
+    }
+    private let decoder = Decoder()
     private var sourceURL: URL?
     private var task: Task<Void, Never>?
 
@@ -81,23 +97,26 @@ final class AppearanceImageStore: ObservableObject {
         cancelLoading()
         error = nil
         isLoading = true
-        let worker = Task.detached(priority: .userInitiated) { try AppearanceImage.load(from: url) }
-        task = Task {
-            await withTaskCancellationHandler {
-                do {
-                    let loaded = try await worker.value
-                    guard !Task.isCancelled else { return }
-                    image = loaded
-                    sourceURL = url
-                    hasSelection = true
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    self.error = error.localizedDescription
-                }
-                isLoading = false
-                task = nil
-            } onCancel: { worker.cancel() }
+        task = Task(priority: .userInitiated) { [weak self, decoder] in
+            do {
+                let loaded = try await decoder.decode(url)
+                guard !Task.isCancelled, let self else { return }
+                image = loaded
+                sourceURL = url
+                hasSelection = true
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.error = error.localizedDescription
+            }
+            self?.isLoading = false
+            self?.task = nil
         }
+    }
+
+    func acceptDrop(_ urls: [URL]) -> Bool {
+        guard urls.count == 1, let url = urls.first, url.isFileURL else { return false }
+        load(url)
+        return true
     }
 
     func cancelLoading() {

@@ -4,14 +4,13 @@ import SwiftUI
 import CoreVideo
 import CoreImage
 import IceCore
-import UniformTypeIdentifiers
 
 struct AppearanceSettings: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var images: AppearanceImageStore
     @Binding var showOriginal: Bool
     let readingPage: AccessibilityFocusState<SettingsPage?>.Binding
-    @State private var showImagePicker = false
+    let chooseImage: () -> Void
     @State private var previewMode: AppearancePreviewMode?
     @State private var heldMode: AppearancePreviewMode?
     @State private var restoreTask: Task<Void, Never>?
@@ -26,7 +25,7 @@ struct AppearanceSettings: View {
                         .accessibilityFocused(readingPage, equals: .appearance)
                     Spacer()
                     if images.isLoading { ProgressView().controlSize(.small) }
-                    Button(L10n.text("选择图片…", "Choose image…")) { showImagePicker = true }
+                    Button(L10n.text("选择图片…", "Choose image…"), action: chooseImage)
                     if images.hasSelection {
                         Button(L10n.text("恢复示例", "Reset sample")) { images.reset() }
                     }
@@ -36,6 +35,8 @@ struct AppearanceSettings: View {
                 .controlSize(.small)
                 AppearancePreview(preferences: store.value, original: showOriginal, image: images.image, mode: previewMode)
                     .frame(height: 204)
+                    .dropDestination(for: URL.self) { urls, _ in images.acceptDrop(urls) }
+                    .help(L10n.text("可从访达拖入一张图片进行预览", "Drag an image here from Finder to preview it"))
                     .accessibilityLabel(L10n.text("浮窗外观示例", "Panel appearance preview"))
                     .accessibilityValue(previewCaption ?? L10n.text("圆角 \(Int(store.value.cornerRadius)) 点，普通透明度 \(transparency)，\(showOriginal || !store.value.enhanceContrast ? "原始画面" : "已增强对比度和锐度")", "Corner radius \(Int(store.value.cornerRadius)) points, normal transparency \(transparency), \(showOriginal || !store.value.enhanceContrast ? "original image" : "enhanced contrast and sharpness")"))
                 Text(showOriginal ? L10n.text("正在对比原始画面 · 圆角和透明度仍按当前设置显示", "Comparing original · current corner radius and transparency still apply") : (images.image?.name ?? L10n.text("内置文字与图形示例", "Built-in text and graphics sample")))
@@ -90,13 +91,6 @@ struct AppearanceSettings: View {
             }.formStyle(.grouped)
         }
         .compositingGroup()
-        .fileImporter(isPresented: $showImagePicker, allowedContentTypes: [.image]) { result in
-            switch result {
-            case .success(let url): images.load(url)
-            case .failure(let error):
-                if (error as? CocoaError)?.code != .userCancelled { images.error = error.localizedDescription }
-            }
-        }
         .alert(L10n.text("无法读取图片", "Unable to read image"), isPresented: Binding(get: { images.error != nil }, set: { if !$0 { images.error = nil } })) {
             Button(L10n.text("好", "OK"), role: .cancel) { images.error = nil }
         } message: { Text(images.error ?? "") }
@@ -296,7 +290,8 @@ final class AppearancePreviewView: NSView {
     override func layout() {
         super.layout()
         let ratio = sample.map { CGFloat(CVPixelBufferGetWidth($0)) / CGFloat(CVPixelBufferGetHeight($0)) } ?? 16 / 9
-        let width = max(0, min(320, bounds.width - 48, (bounds.height - 24) * ratio))
+        let box = AppearancePreviewSizing.maximumSize
+        let width = max(0, min(box.width, bounds.width - 48, min(box.height, bounds.height - 24) * ratio))
         let oldSize = surface.frame.size
         surface.frame = CGRect(x: (bounds.width - width) / 2, y: (bounds.height - width / ratio) / 2,
                                width: width, height: width / ratio)
@@ -441,7 +436,9 @@ final class AppearancePreviewFrame {
     private actor Renderer {
         let buffer: CVPixelBuffer
         private lazy var source = CIImage(cvPixelBuffer: buffer)
-        private lazy var context = CIContext(options: [.cacheIntermediates: false])
+        // The static preview fits in 640 × 360 pixels. Avoid starting a Metal
+        // renderer just to filter one small image in Settings.
+        private lazy var context = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
         init(_ buffer: CVPixelBuffer) { self.buffer = buffer }
 
         func render(_ request: Request) -> CGImage? {
@@ -483,14 +480,14 @@ final class AppearancePreviewFrame {
 enum AppearanceSample {
     static var light: CVPixelBuffer { image(dark: false, language: L10n.language) }
     static var dark: CVPixelBuffer { image(dark: true, language: L10n.language) }
-    private static var samples: [AppLanguage: [Bool: CVPixelBuffer]] = [:]
+    private static var cached: (language: AppLanguage, dark: Bool, pixels: CVPixelBuffer)?
 
-    static func clearCache() { samples.removeAll() }
+    static func clearCache() { cached = nil }
 
     static func image(dark: Bool, language: AppLanguage) -> CVPixelBuffer {
-        if let sample = samples[language]?[dark] { return sample }
+        if let cached, cached.language == language, cached.dark == dark { return cached.pixels }
         let sample = make(dark: dark, language: language)
-        samples[language, default: [:]][dark] = sample
+        cached = (language, dark, sample)
         return sample
     }
 

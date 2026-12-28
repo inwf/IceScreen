@@ -72,13 +72,18 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard running, type == .screen, sampleBuffer.isValid,
-              let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
-                as? [[SCStreamFrameInfo: Any]],
-              let rawStatus = attachments.first?[.status] as? Int,
-              SCFrameStatus(rawValue: rawStatus) == .complete,
-              let buffer = sampleBuffer.imageBuffer else { return }
+        guard running, type == .screen, let buffer = Self.completeFrame(sampleBuffer) else { return }
         acceptFrame(buffer)
+    }
+
+    static func completeFrame(_ sampleBuffer: CMSampleBuffer) -> CVPixelBuffer? {
+        // Read just the status without bridging all attachment keys and dirty rectangles.
+        guard sampleBuffer.isValid,
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false),
+              let frameInfo = (attachments as NSArray).firstObject as? NSDictionary,
+              let rawStatus = frameInfo[SCStreamFrameInfo.status.rawValue] as? Int,
+              rawStatus == SCFrameStatus.complete.rawValue else { return nil }
+        return sampleBuffer.imageBuffer
     }
 
     // 由帧队列调用；保留一个缓冲区以便在静止画面上开启检测时建立基准。
@@ -86,8 +91,9 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         guard running else { return }
         mailbox.submit(buffer)
         lastFrame = buffer
+        guard detectIdle else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard detectIdle, now - lastSample >= 1 else { return }
+        guard now - lastSample >= 1 else { return }
         sample(buffer, at: now)
     }
 
@@ -291,7 +297,7 @@ final class FrameView: NSView {
     #if PANEL_EVENT_DIAGNOSTICS
     var simulateStillRenderFailure = false
     #endif
-    private let inFlight = DispatchSemaphore(value: 2)
+    private let inFlight = RenderSlots()
     private var frameGeneration = 0
     private var renderPending = false
     private var renderRetry: Task<Void, Never>?
@@ -429,11 +435,12 @@ final class FrameView: NSView {
             updateSize()
         }
         guard let metalLayer else { return }
-        metalLayer.isOpaque = layer?.isOpaque == true
-        layer?.contents = nil
-        guard inFlight.wait(timeout: .now()) == .success else { renderPending = true; return }
+        let opaque = layer?.isOpaque == true
+        if metalLayer.isOpaque != opaque { metalLayer.isOpaque = opaque }
+        if layer?.contents != nil { layer?.contents = nil }
+        guard inFlight.tryBegin() else { renderPending = true; return }
         guard let drawable = metalLayer.nextDrawable(), let command = renderer.commands.makeCommandBuffer() else {
-            inFlight.signal()
+            _ = inFlight.finish()
             renderPending = true
             if renderRetry == nil {
                 renderRetry = Task { [weak self] in
@@ -450,25 +457,25 @@ final class FrameView: NSView {
         let image = enhancement.image(from: CIImage(cvPixelBuffer: current), at: target)
         renderer.context.render(image, to: drawable.texture, commandBuffer: command,
                                 bounds: CGRect(origin: .zero, size: target), colorSpace: renderer.colorSpace)
-        let semaphore = inFlight
+        let slots = inFlight
         let generation = frameGeneration
         let notifyFirstFrame = onFirstFrameRendered != nil
         command.addCompletedHandler { [weak self] command in
-            semaphore.signal()
+            let retry = slots.finish()
             let completed = command.status == .completed
-            let failure = command.error?.localizedDescription ?? "Metal command ended with status \(command.status.rawValue)."
+            guard !completed || retry || notifyFirstFrame else { return }
+            let failure = completed ? nil : (command.error?.localizedDescription
+                ?? "Metal command ended with status \(command.status.rawValue).")
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                if !completed {
+                if let failure {
                     if self.frameGeneration == generation {
                         self.renderFailure = failure
                         self.onRenderFailure?()
                     }
                     Self.log.error("Frame rendering failed: \(failure, privacy: .public)")
-                    return
-                }
-                if notifyFirstFrame { self.notifyRenderedFrame(generation) }
-                if self.renderPending { self.render() }
+                } else if notifyFirstFrame { self.notifyRenderedFrame(generation) }
+                if retry && self.renderPending { self.render() }
             }
         }
         command.present(drawable)

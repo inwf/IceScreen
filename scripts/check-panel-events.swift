@@ -1,5 +1,6 @@
 import AppKit
 import CoreVideo
+import ScreenCaptureKit
 import QuartzCore
 import SwiftUI
 import IceCore
@@ -75,6 +76,13 @@ enum PanelEventChecks {
         lower.orderFrontRegardless()
         upper.orderFrontRegardless()
         settle()
+        let ids = panels.map { CGWindowID($0.windowNumber) }
+        let snapshot = SourceGeometrySnapshot(windowIDs: Set(ids))
+        for id in ids {
+            let single = SourceGeometrySnapshot(windowIDs: [id])
+            precondition(snapshot[id]?[kCGWindowOwnerPID as String] as? pid_t == getpid())
+            precondition(single[id]?[kCGWindowNumber as String] as? CGWindowID == id)
+        }
         let hitWindowNumber = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
         let panelState = panels.map {
             "number=\($0.windowNumber), visible=\($0.isVisible), activeSpace=\($0.isOnActiveSpace), ignoresMouse=\($0.ignoresMouseEvents), frame=\($0.frame)"
@@ -424,8 +432,11 @@ enum PanelEventChecks {
             precondition(SettingsStore(defaults: defaults).value.language == language, "Language must survive reloading saved preferences.")
             precondition(store.value.panelOpacity == 0.73 && store.value.autoHideOpacity == 0.28)
         }
-        precondition(AppearanceSample.image(dark: false, language: .english) !== AppearanceSample.image(dark: false, language: .chinese),
-                     "The built-in preview must retain separate samples for each language.")
+        let english = AppearanceSample.image(dark: false, language: .english)
+        precondition(AppearanceSample.image(dark: false, language: .english) === english)
+        precondition(AppearanceSample.image(dark: false, language: .chinese) !== english)
+        precondition(AppearanceSample.image(dark: false, language: .english) !== english,
+                     "The preview cache must keep only the latest language and appearance.")
         print("Passed native language persistence, live panel translation, and control geometry checks.")
     }
 
@@ -877,13 +888,13 @@ enum PanelEventChecks {
             CGImageDestinationAddImage(destination, context.makeImage()!, nil)
             precondition(CGImageDestinationFinalize(destination))
             let image = try AppearanceImage.load(from: png)
-            precondition(CVPixelBufferGetWidth(image.pixels) == 1024 && CVPixelBufferGetHeight(image.pixels) == 512,
+            precondition(CVPixelBufferGetWidth(image.pixels) == 640 && CVPixelBufferGetHeight(image.pixels) == 320,
                          "Imported images must be downsampled without changing their aspect ratio.")
             CVPixelBufferLockBaseAddress(image.pixels, .readOnly)
             let bytes = CVPixelBufferGetBaseAddress(image.pixels)!.assumingMemoryBound(to: UInt8.self)
-            let row = CVPixelBufferGetBytesPerRow(image.pixels) * 256
+            let row = CVPixelBufferGetBytesPerRow(image.pixels) * 160
             precondition(bytes[row + 128 * 4 + 2] == 255 && bytes[row + 128 * 4 + 3] == 255)
-            precondition(bytes[row + 900 * 4 + 3] == 0, "PNG alpha must survive decoding.")
+            precondition(bytes[row + 560 * 4 + 3] == 0, "PNG alpha must survive decoding.")
             CVPixelBufferUnlockBaseAddress(image.pixels, .readOnly)
             var rendered = false
             preview.surface.frameView.onFirstFrameRendered = { rendered = true }
@@ -935,7 +946,7 @@ enum PanelEventChecks {
             CGImageDestinationAddImage(jpeg, context.makeImage()!, [kCGImagePropertyOrientation: 6] as CFDictionary)
             precondition(CGImageDestinationFinalize(jpeg))
             let portrait = try AppearanceImage.load(from: rotated)
-            precondition(CVPixelBufferGetWidth(portrait.pixels) == 512 && CVPixelBufferGetHeight(portrait.pixels) == 1024,
+            precondition(CVPixelBufferGetWidth(portrait.pixels) == 180 && CVPixelBufferGetHeight(portrait.pixels) == 360,
                          "Image import must honor EXIF orientation.")
             let invalid = folder.appendingPathComponent("invalid.png")
             try Data("invalid image".utf8).write(to: invalid)
@@ -944,16 +955,20 @@ enum PanelEventChecks {
                 fatalError("Unreadable images must return an actionable error.")
             } catch AppearanceImage.ImageError.unreadable {}
             let images = AppearanceImageStore()
-            images.load(png)
+            precondition(!images.acceptDrop([]) && !images.acceptDrop([png, rotated]))
+            precondition(!images.acceptDrop([URL(string: "https://example.org/image.png")!]))
+            precondition(!images.isLoading && !images.hasSelection)
+            images.load(invalid)
+            precondition(images.acceptDrop([png]))
             wait("The imported preview must finish decoding.") { !images.isLoading }
-            precondition(images.error == nil && images.image != nil && images.hasSelection)
+            precondition(images.error == nil && images.image?.name == png.lastPathComponent && images.hasSelection)
             let originalID = images.image!.id
             images.releaseDecodedImage()
             precondition(images.image == nil && images.hasSelection, "Cache cleanup must preserve the selected file reference.")
             images.restoreIfNeeded()
             wait("The selected preview must decode again after cleanup.") { !images.isLoading }
             precondition(images.error == nil && images.image?.id != originalID && images.image != nil)
-            precondition(CVPixelBufferGetWidth(images.image!.pixels) == 1024)
+            precondition(CVPixelBufferGetWidth(images.image!.pixels) == 640)
             images.releaseDecodedImage()
             images.restoreIfNeeded()
             images.reset()
@@ -987,8 +1002,12 @@ enum PanelEventChecks {
         opening.start()
         precondition(!opening.isRevealed && opening.clipView.layer!.opacity == 0,
                      "The preview must remain transparent until its first rendered frame.")
-        opening.frameView.display(pixels)
+        let tagged = AppearanceImage.makeBuffer(width: 320, height: 200, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)!
+        opening.frameView.displayCapture(tagged)
         wait { opening.isRevealed }
+        precondition(opening.frameView.layer?.contents as AnyObject? === CVPixelBufferGetIOSurface(tagged)!.takeUnretainedValue()
+                     && opening.frameView.layer?.sublayers?.contains(where: { $0 is CAMetalLayer }) != true,
+                     "The preview must present a tagged capture directly.")
         precondition(!opening.window.isKeyWindow && !opening.window.canBecomeKey,
                      "Preview animation must not acquire keyboard focus.")
         let clip = opening.clipView.layer!
@@ -1022,8 +1041,10 @@ enum PanelEventChecks {
         let replacement = PreviewPresentation(contentRect: rect, origin: origin, reduceMotion: true)
         defer { replacement.dispose() }
         replacement.start()
-        replacement.frameView.display(pixels)
+        replacement.frameView.displayCapture(pixels)
         wait { replacement.isRevealed }
+        precondition(replacement.frameView.layer?.sublayers?.contains(where: { $0 is CAMetalLayer }) == true,
+                     "Untagged preview frames must retain the Metal fallback.")
         precondition(replacement.clipView.layer!.animation(forKey: "preview.position") == nil
                      && replacement.clipView.layer!.animation(forKey: "preview.transform") == nil
                      && replacement.frameView.layer!.animation(forKey: "preview.transform") == nil,
@@ -1035,7 +1056,7 @@ enum PanelEventChecks {
         let cancelled = PreviewPresentation(contentRect: rect, origin: origin)
         cancelled.start()
         cancelled.dismiss(animated: true) {}
-        cancelled.frameView.display(pixels)
+        cancelled.frameView.displayCapture(tagged)
         settle()
         precondition(!cancelled.window.isVisible && !cancelled.isRevealed,
                      "Cancelling before the first frame must not reveal a late preview.")
@@ -1206,6 +1227,20 @@ enum PanelEventChecks {
         output.onActivity = { events.append($0) }
         output.setRunning(true)
         let original = buffer(80)
+        var format: CMVideoFormatDescription?
+        precondition(CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: original,
+                                                                 formatDescriptionOut: &format) == noErr)
+        var sample: CMSampleBuffer?
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        precondition(CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: original,
+            formatDescription: format!, sampleTiming: &timing, sampleBufferOut: &sample) == noErr)
+        precondition(StreamOutput.completeFrame(sample!) == nil)
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample!, createIfNecessary: true)!
+        let frameInfo = (attachments as NSArray).firstObject as! NSMutableDictionary
+        frameInfo[SCStreamFrameInfo.status.rawValue] = SCFrameStatus.idle.rawValue
+        precondition(StreamOutput.completeFrame(sample!) == nil)
+        frameInfo[SCStreamFrameInfo.status.rawValue] = SCFrameStatus.complete.rawValue
+        precondition(StreamOutput.completeFrame(sample!) === original)
         output.queue.sync { output.acceptFrame(original) }
         output.configureIdle(true)
         output.queue.sync {}
@@ -1271,17 +1306,26 @@ enum PanelEventChecks {
                          "Window-coordinate targeting must preserve native button handling.")
         }
 
+        let detectionOnly = PanelSurface(frame: surface.frame)
+        detectionOnly.update(idle: false, detection: true, message: nil)
+        precondition(detectionOnly.subviews.contains { $0 is PanelChromeHost })
+        let messageOnly = PanelSurface(frame: surface.frame)
+        messageOnly.update(idle: false, detection: false, message: "Paused")
+        precondition(messageOnly.subviews.contains { $0 is PanelChromeHost })
         precondition(hit(24, 24) is PanelInput, "Hidden controls must leave content interactive.")
         precondition(surface.layer!.masksToBounds == false,
                      "The glass control hierarchy must remain outside the content clipping layer.")
         precondition(surface.frameView.layer!.masksToBounds,
                      "Capture content must still be clipped to its rounded shape.")
+        precondition(!surface.subviews.contains { $0 is PanelChromeHost } &&
+                     surface.subviews.compactMap { $0 as? PanelDimView }.allSatisfy { $0.subviews.isEmpty },
+                     "Ordinary capture must not create hidden SwiftUI controls or edge gradients.")
+        surface.setHovered(true)
         guard let chrome = surface.subviews.compactMap({ $0 as? PanelChromeHost }).first else {
             fatalError("Missing floating control host.")
         }
         precondition(!chrome.isOpaque && !chrome.clipsToBounds,
                      "The glass host must preserve transparency and the effect edges.")
-        surface.setHovered(true)
         checkButton(24, 24, .close)
         checkButton(340, 19, .detection)
         checkButton(65, 19, .frameRate)
@@ -1365,7 +1409,7 @@ enum PanelEventChecks {
         surface.layoutSubtreeIfNeeded()
         for shade in surface.subviews.compactMap({ $0 as? PanelDimView }) {
             let center = CGPoint(x: shade.bounds.midX, y: shade.bounds.midY)
-            precondition(shade.subviews.allSatisfy { !$0.frame.contains(center) },
+            precondition(shade.subviews.count == 2 && shade.subviews.allSatisfy { !$0.frame.contains(center) },
                          "Hover shading must leave the center of the capture untouched.")
             precondition(shade.hitTest(center) == nil, "Edge effects must not intercept content input.")
         }

@@ -3,6 +3,16 @@ import XCTest
 
 final class SettingsResourceLifetimeTests: XCTestCase {
     @MainActor
+    func testDefaultCleanupRunsShortlyAfterClosing() async {
+        let released = expectation(description: "Release settings without waiting for memory pressure")
+        let lifetime = SettingsResourceLifetime { released.fulfill() }
+        lifetime.opened()
+        lifetime.closed()
+        await fulfillment(of: [released], timeout: 3)
+        withExtendedLifetime(lifetime) {}
+    }
+
+    @MainActor
     func testClosedResourcesReleaseOnceAfterDelay() async throws {
         var releases = 0
         let lifetime = SettingsResourceLifetime(delay: .milliseconds(30)) { releases += 1 }

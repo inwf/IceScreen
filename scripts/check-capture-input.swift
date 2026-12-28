@@ -74,6 +74,12 @@ enum CaptureInputChecks {
         expect([.leftMouseDown, .leftMouseUp])
         precondition(observer.lastFlags == chord, "Deferred single clicks must retain the original modifiers.")
 
+        try await click()
+        post(.mouseMoved, offset: 16)
+        try await settle()
+        expect([.leftMouseDown, .leftMouseUp])
+        precondition(captures == 1, "Moving away must release a pending single click immediately.")
+
         for flags: CGEventFlags in [[], .maskCommand, [.maskCommand, .maskShift, .maskAlternate]] {
             try await click(flags: flags); try await click(2, flags: flags)
             expect([.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp])

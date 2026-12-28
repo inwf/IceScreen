@@ -5,6 +5,45 @@ import ScreenCaptureKit
 import OSLog
 import IceCore
 
+/// One synchronous monitoring pass. Never carry window identity or geometry
+/// across a suspension, a Space switch, or a user-initiated focus operation.
+@MainActor
+final class SourceGeometrySnapshot {
+    private let entries: [CGWindowID: [String: Any]]
+    let capturedAt = ProcessInfo.processInfo.systemUptime
+    lazy var stageManagerEnabled = CFPreferencesCopyAppValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString) as? Bool == true
+    lazy var screens = SourceWindowRecovery.screens
+
+    init(windowIDs: Set<CGWindowID>) {
+        if windowIDs.count == 1, let id = windowIDs.first {
+            entries = Self.entry(for: id).map { [id: $0] } ?? [:]
+            return
+        }
+        var matches: [CGWindowID: [String: Any]] = [:]
+        if !windowIDs.isEmpty,
+           let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [NSDictionary] {
+            for entry in windows {
+                guard let id = entry[kCGWindowNumber] as? CGWindowID, windowIDs.contains(id) else { continue }
+                matches[id] = entry as? [String: Any]
+                if matches.count == windowIDs.count { break }
+            }
+        }
+        entries = matches
+    }
+
+    subscript(id: CGWindowID) -> [String: Any]? { entries[id] }
+
+    static func entry(for id: CGWindowID) -> [String: Any]? {
+        let records = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]]
+        if let record = records?.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == id }) {
+            return record
+        }
+        // Hidden or off-Space windows may only appear in the full list.
+        let all = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [NSDictionary]
+        return all?.first { $0[kCGWindowNumber] as? CGWindowID == id } as? [String: Any]
+    }
+}
+
 @MainActor
 final class SourceWindowTarget {
     private static let log = Logger(subsystem: "org.icescreen.app", category: "SourceFocus")
@@ -66,14 +105,16 @@ final class SourceWindowTarget {
         return AXUIElementCopyAttributeValue(retainedElement, kAXRoleAttribute as CFString, &value) == .invalidUIElement
     }
 
-    func validate() throws -> [String: Any]? {
+    func validate(in snapshot: SourceGeometrySnapshot? = nil) throws -> [String: Any]? {
         guard let application, !application.isTerminated,
               let current = NSRunningApplication(processIdentifier: processID), !current.isTerminated,
               current.launchDate == launchedAt else {
             throw RequestError.message(L10n.text("来源应用已经退出或重新启动。", "The source app has quit or restarted."))
         }
-        let entries = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
-        if let entry = entries.first(where: { ($0[kCGWindowNumber as String] as? CGWindowID) == windowID }) {
+        let entry: [String: Any]?
+        if let snapshot { entry = snapshot[windowID] }
+        else { entry = SourceGeometrySnapshot.entry(for: windowID) }
+        if let entry {
             guard entry[kCGWindowOwnerPID as String] as? pid_t == processID else {
                 throw RequestError.message(L10n.text("来源窗口身份已经失效。", "The source window identity is no longer valid."))
             }

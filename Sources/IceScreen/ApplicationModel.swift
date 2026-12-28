@@ -88,9 +88,6 @@ final class ApplicationModel: ObservableObject {
         }
         hotkeys.onQuickRegion = { [weak self] point in self?.quickCapture(at: point) }
         magnification.sessions = { [weak self] in self?.sessions ?? [] }
-        hotkeys.onTrackpadGesture = { [weak self] event, point in
-            self?.magnification.handle(event, at: point) ?? false
-        }
         hotkeys.onGestureReset = { [weak self] in self?.magnification.reset() }
         hotkeys.onFunctionDoubleTap = { [weak self] in
             guard let self, let session = self.hovered(includeAutoHidden: true) else { return }
@@ -156,9 +153,12 @@ final class ApplicationModel: ObservableObject {
                 self.detectionActions.prepareNotifications()
             }
             if !value.multiWindow { Array(self.sessions.dropLast()).forEach { $0.close() } }
-            if previous.mediaControls != value.mediaControls { self.updateMediaMonitoring() }
+            if previous.autoHide != value.autoHide { self.updatePointerMonitoring(autoHide: value.autoHide) }
+            if previous.mediaControls != value.mediaControls { self.updateMediaMonitoring(enabled: value.mediaControls) }
             if previous.sourceFocusBehavior != value.sourceFocusBehavior {
-                DispatchQueue.main.async { [weak self] in self?.focusMonitor.refresh() }
+                DispatchQueue.main.async { [weak self] in
+                    self?.updateFocusMonitoring(NSWorkspace.shared.frontmostApplication?.processIdentifier, refresh: true)
+                }
             }
         }
         let center = NSWorkspace.shared.notificationCenter
@@ -169,8 +169,7 @@ final class ApplicationModel: ObservableObject {
                 else { self.checkPermissions() }
                 if !self.sessions.isEmpty {
                     self.scheduleStageRefresh()
-                    self.focusMonitor.observe(app.processIdentifier)
-                    self.focusMonitor.refresh()
+                    self.updateFocusMonitoring(app.processIdentifier, refresh: true)
                 }
             }
         })
@@ -246,6 +245,7 @@ final class ApplicationModel: ObservableObject {
                     // A cancelled predecessor must not clear the next selection's task.
                     if !Task.isCancelled { selectionTask = nil }
                 } else { captureTasks[token] = nil }
+                discardUnusedCatalog()
             }
             guard !Task.isCancelled else { return }
             await catalog.refresh()
@@ -260,6 +260,11 @@ final class ApplicationModel: ObservableObject {
         }
         if request.region { selectionTask = task }
         else { captureTasks[token] = task }
+    }
+
+    private func discardUnusedCatalog() {
+        // Concurrent requests can await the same ScreenCaptureKit enumeration.
+        if selectionTask == nil && captureTasks.isEmpty { catalog.discardWindows() }
     }
 
     func captureFocused(region: Bool) {
@@ -280,7 +285,10 @@ final class ApplicationModel: ObservableObject {
         let generation = captureGeneration
         let token = UUID()
         captureTasks[token] = Task {
-            defer { captureTasks[token] = nil }
+            defer {
+                captureTasks[token] = nil
+                discardUnusedCatalog()
+            }
             await catalog.refresh()
             guard !Task.isCancelled, generation == captureGeneration || settings.value.multiWindow else { return }
             if let issue = catalog.error { error = issue; return }
@@ -363,7 +371,7 @@ final class ApplicationModel: ObservableObject {
             detectionActions.prepareNotifications()
         }
         session.start(transition: transition)
-        updateMediaMonitoring()
+        updateMediaMonitoring(enabled: settings.value.mediaControls)
         session.updateMedia(media.snapshots)
         startSessionMonitoring()
     }
@@ -383,6 +391,7 @@ final class ApplicationModel: ObservableObject {
     }
 
     private func hovered(includeAutoHidden: Bool = false) -> CaptureSession? {
+        guard !sessions.isEmpty else { return nil }
         let point = NSEvent.mouseLocation
         let hit = PanelHitTesting.frontmost(at: point, among: sessions.map(\.panel))
         if let hit, let session = sessions.first(where: { $0.panel === hit }), !session.autoHidden {
@@ -424,41 +433,81 @@ final class ApplicationModel: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime
-                Array(self.sessions).forEach { $0.tick(at: now) }
+                self.refreshGeometry(self.sessions.filter { $0.needsGeometryCheck(at: now) })
+                self.sessions.forEach { $0.tick(at: now) }
             }
         }
         timer.tolerance = 0.2
         ticker = timer
         RunLoop.main.add(timer, forMode: .common)
-        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier { focusMonitor.observe(pid) }
+        updateFocusMonitoring(NSWorkspace.shared.frontmostApplication?.processIdentifier, refresh: false)
+        hotkeys.onTrackpadGesture = { [weak self] event, point in
+            self?.magnification.handle(event, at: point) ?? false
+        }
+        updatePointerMonitoring(autoHide: settings.value.autoHide)
+    }
+
+    private func updateFocusMonitoring(_ pid: pid_t?, refresh: Bool) {
+        guard !sessions.isEmpty else { return }
+        guard settings.value.sourceFocusBehavior != .keep, let pid else {
+            focusMonitor.stop()
+            if refresh { focusMonitor.onChange?(nil) }
+            return
+        }
+        focusMonitor.observe(pid)
+        if refresh { focusMonitor.refresh() }
+    }
+
+    private func refreshGeometry(_ targets: [CaptureSession]) {
+        guard !targets.isEmpty else { return }
+        let snapshot = SourceGeometrySnapshot(windowIDs: Set(targets.map { $0.source.windowID }))
+        for session in targets { session.refreshSourceState(using: snapshot) }
+    }
+
+    private func updatePointerMonitoring(autoHide: Bool) {
+        // Tracking areas handle normal panels. A click-through panel cannot
+        // receive mouseExited, so auto-hide also needs an outside observer.
+        guard autoHide, !sessions.isEmpty else {
+            if let mouseGlobal { NSEvent.removeMonitor(mouseGlobal); self.mouseGlobal = nil }
+            if let mouseLocal { NSEvent.removeMonitor(mouseLocal); self.mouseLocal = nil }
+            return
+        }
+        guard mouseLocal == nil else { return }
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         mouseGlobal = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in self?.pointerMoved() }
         mouseLocal = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in self?.pointerMoved(); return event }
     }
 
-    private func pointerMoved() { sessions.forEach { $0.pointerMoved(to: NSEvent.mouseLocation) } }
+    private func pointerMoved() {
+        let point = NSEvent.mouseLocation
+        sessions.forEach { $0.pointerMoved(to: point) }
+    }
 
     private func stopSessionMonitoring() {
         magnification.reset()
         media.stop()
         ticker?.invalidate(); ticker = nil
         focusMonitor.stop()
-        if let mouseGlobal { NSEvent.removeMonitor(mouseGlobal); self.mouseGlobal = nil }
-        if let mouseLocal { NSEvent.removeMonitor(mouseLocal); self.mouseLocal = nil }
+        stageRefreshTask?.cancel()
+        stageRefreshTask = nil
+        hotkeys.onTrackpadGesture = nil
+        updatePointerMonitoring(autoHide: false)
     }
 
-    private func updateMediaMonitoring() {
-        if !sessions.isEmpty && settings.value.mediaControls { media.start() }
+    private func updateMediaMonitoring(enabled: Bool) {
+        if !sessions.isEmpty && enabled { media.start() }
         else { media.stop() }
     }
 
     private var stageRefreshTask: Task<Void, Never>?
     private func scheduleStageRefresh() {
         stageRefreshTask?.cancel()
+        guard !sessions.isEmpty else { return }
         stageRefreshTask = Task { [weak self] in
             for delay in [100, 250, 500] {
                 do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
-                self?.sessions.forEach { $0.refreshSourceState() }
+                guard let self else { return }
+                self.refreshGeometry(self.sessions)
             }
         }
     }

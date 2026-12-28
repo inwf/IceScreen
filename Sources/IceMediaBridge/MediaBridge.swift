@@ -20,6 +20,7 @@ private final class MediaBridge {
     private let send: Send
     private var targets: [String: AnyObject] = [:]
     private var refreshing = false
+    private var sentEmptySnapshot = false
     private var refreshNumber = 0
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
@@ -98,13 +99,18 @@ private final class MediaBridge {
             group.notify(queue: .main) {
                 guard number == self.refreshNumber else { return }
                 self.targets = targets; self.refreshing = false
-                Self.output(.init(snapshots: snapshots))
+                // Report startup and transitions to silence once. Repeated
+                // empty polls need no JSON, pipe write or parent wake-up.
+                if !snapshots.isEmpty || !self.sentEmptySnapshot {
+                    Self.output(.init(snapshots: snapshots))
+                }
+                self.sentEmptySnapshot = snapshots.isEmpty
             }
         }
     }
 
     func receive(_ request: MediaRequest) {
-        if request.action == "refresh" { refresh(); return }
+        if request.action == "refresh" { sentEmptySnapshot = false; refresh(); return }
         guard let id = request.id, let target = targets[id] else {
             Self.output(.init(errorCode: .sourceEnded)); return
         }

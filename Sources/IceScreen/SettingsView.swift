@@ -7,6 +7,7 @@ struct SettingsView: View {
     let model: ApplicationModel
     @ObservedObject var store: SettingsStore
     @ObservedObject var state: SettingsWindowState
+    let chooseImage: () -> Void
     @StateObject private var sidebar = SettingsSidebarMotion()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -119,7 +120,8 @@ struct SettingsView: View {
         case .general: general
         case .floatingWindows: floatingWindows
         case .appearance:
-            AppearanceSettings(store: store, images: state.images, showOriginal: $state.showOriginal, readingPage: $readingPage)
+            AppearanceSettings(store: store, images: state.images, showOriginal: $state.showOriginal,
+                               readingPage: $readingPage, chooseImage: chooseImage)
         case .detection: detection
         case .media: media
         case .keyboard: keyboard

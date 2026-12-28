@@ -32,6 +32,8 @@ enum CaptureInputChecks {
         defer { observer.stop() }
         let monitor = HotkeyMonitor()
         monitor.quickCaptureModifiers = [.command, .shift]
+        var gestureResets = 0
+        monitor.onGestureReset = { gestureResets += 1 }
         var captures = 0
         monitor.onQuickRegion = { capturedPoint in
             precondition(hypot(capturedPoint.x - point.x, capturedPoint.y - point.y) < 1)
@@ -79,6 +81,7 @@ enum CaptureInputChecks {
         try await settle()
         expect([.leftMouseDown, .leftMouseUp])
         precondition(captures == 1, "Moving away must release a pending single click immediately.")
+        precondition(gestureResets == 0, "Disabling motion tracking must not reset the primary input tap.")
 
         for flags: CGEventFlags in [[], .maskCommand, [.maskCommand, .maskShift, .maskAlternate]] {
             try await click(flags: flags); try await click(2, flags: flags)

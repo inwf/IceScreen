@@ -70,9 +70,21 @@ final class HotkeyMonitor {
         let context = Unmanaged.passUnretained(self).toOpaque()
         let motionMask = [CGEventType.mouseMoved, .rightMouseDown, .otherMouseDown, .scrollWheel]
             .reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+        // This tap is deliberately disabled between clicks. Its disable notifications
+        // must never reset the keyboard tap or issue another disable request.
+        let motionCallback: CGEventTapCallBack = { proxy, type, event, context in
+            guard type != .tapDisabledByTimeout, type != .tapDisabledByUserInput, let context else {
+                return Unmanaged.passUnretained(event)
+            }
+            return MainActor.assumeIsolated {
+                let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(context).takeUnretainedValue()
+                guard monitor.clicks.deadline != nil else { return Unmanaged.passUnretained(event) }
+                return monitor.handle(type: type, event: event, proxy: proxy) ? nil : Unmanaged.passUnretained(event)
+            }
+        }
         let motion = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
                                        options: .defaultTap, eventsOfInterest: motionMask,
-                                       callback: callback, userInfo: context)
+                                       callback: motionCallback, userInfo: context)
         if let motion { CGEvent.tapEnable(tap: motion, enable: false) }
         else { mask |= motionMask }
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
@@ -127,7 +139,10 @@ final class HotkeyMonitor {
     }
 
     private func updateClickTimer() {
-        if let motionTap { CGEvent.tapEnable(tap: motionTap, enable: clicks.deadline != nil) }
+        let needsMotion = clicks.deadline != nil
+        if let motionTap, CGEvent.tapIsEnabled(tap: motionTap) != needsMotion {
+            CGEvent.tapEnable(tap: motionTap, enable: needsMotion)
+        }
         clickTimer?.invalidate()
         clickTimer = nil
         guard let deadline = clicks.deadline else { return }

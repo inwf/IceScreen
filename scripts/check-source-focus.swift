@@ -351,6 +351,7 @@ enum SourceFocusChecks {
         try require(!model.isSelectingRegion, "A second region shortcut must cancel pending preparation.")
         model.hotkeys.onCapture?(true)
         try await wait("confirm_region_shortcut_reopens") { model.selector.isPresented }
+        NativeFocusDiagnostics.step("cancel_visible_region_selector")
         model.hotkeys.onCapture?(true)
         try require(!model.isSelectingRegion && model.sessions.map(\.id) == [a.id, b.id],
                     "Cancelling the visible selector must not restart capture or change existing panels.")
@@ -358,10 +359,12 @@ enum SourceFocusChecks {
         a.resetZoom()
         try require(a.paused && !b.paused && a.viewport == .full && b.viewport == right && a.menuTitle != b.menuTitle,
                     "Region panels must retain independent controls and distinct menu entries.")
+        NativeFocusDiagnostics.step("toggle_window_alongside_regions")
         model.start(source, toggleExisting: true)
         try require(model.sessions.count == 3, "Resetting a region zoom must not turn it into a window capture.")
         model.start(source, toggleExisting: true)
         try require(model.sessions.map(\.id) == [a.id, b.id], "Window capture hotkey must leave both regions intact.")
+        NativeFocusDiagnostics.step("close_sibling_regions_with_preview")
         model.preview.show(b)
         a.close()
         try require(model.preview.sessionID == b.id && model.preview.isPresented && model.sessions.count == 1,
@@ -372,6 +375,7 @@ enum SourceFocusChecks {
     }
 
     @MainActor private static func checkQuickRegionTransition(source: SCWindow, model: ApplicationModel) async throws {
+        NativeFocusDiagnostics.step("focus_quick_region_source")
         try await model.catalog.focus(source)
         try require(model.hotkeysActive, "Quick capture must receive the configured modifier double-click.")
         model.settings.value.quickCaptureModifiers = [.command, .shift]
@@ -381,6 +385,7 @@ enum SourceFocusChecks {
         let originalPointer = CGEvent(source: nil)!.location
         defer { CGWarpMouseCursorPosition(originalPointer) }
         for smart in [false, true] {
+            NativeFocusDiagnostics.step(smart ? "post_smart_region_clicks" : "post_fixed_region_clicks")
             model.settings.value.smartRegionCapture = smart
             var outline: NSWindow?
             // Sample the source outline before the first live frame is delivered.
@@ -401,6 +406,7 @@ enum SourceFocusChecks {
                     event.setIntegerValueField(.mouseEventClickState, value: count)
                     event.post(tap: .cgSessionEventTap)
                     try await Task.sleep(for: .milliseconds(15))
+                    NativeFocusDiagnostics.event("click_posted", details: ["count": count, "type": type.rawValue])
                 }
             }
             try await wait("quick_region_\(smart ? "smart" : "fixed")") {

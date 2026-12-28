@@ -155,6 +155,7 @@ enum SourceFocusChecks {
         session.start()
         session.surface.layoutSubtreeIfNeeded()
         try await wait("capture_first_frame") { session.hasCapturedFrame }
+        try checkIdleAfterSleep(session)
         let afterCapture = try await readableFrame(capturedTarget)
         try require(afterCapture == original, "Capturing must preserve the source window frame.")
         print("Focusing other fixture: PID=\(otherApp.processIdentifier), window=\(other.windowID).")
@@ -791,6 +792,32 @@ enum SourceFocusChecks {
     @MainActor private static func isOnScreen(_ id: CGWindowID) -> Bool {
         let entries = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
         return entries.first { ($0[kCGWindowNumber as String] as? CGWindowID) == id }?[kCGWindowIsOnscreen as String] as? Bool == true
+    }
+
+    @MainActor private static func checkIdleAfterSleep(_ session: CaptureSession) throws {
+        NativeFocusDiagnostics.step("idle_detection_after_sleep")
+        let previous = session.idleDetection
+        session.idleDetection = true
+        defer { session.idleDetection = previous }
+        guard !session.changeDetection, let activity = session.pipeline.output.onActivity,
+              let chrome = session.surface.subviews.compactMap({ $0 as? PanelChromeHost }).first else {
+            throw RequestError.message("Expected an idle-only panel with an activity callback.")
+        }
+        let detecting = chrome.state.detectionTitle
+        // Drive the capture callbacks synchronously so mouse and media events cannot refresh the panel.
+        for display in [true, false] {
+            activity(true)
+            session.tick(at: ProcessInfo.processInfo.systemUptime + session.idleSeconds + 1)
+            try require(session.idle && chrome.state.value.idle && chrome.state.value.message != nil,
+                        "The panel must show the idle message before sleep.")
+            session.suspend(true, display: display)
+            session.suspend(false, display: display)
+            activity(true)
+            for _ in 0..<3 { activity(false) }
+            try require(!session.idle && !chrome.state.value.idle && chrome.state.value.message == nil
+                        && chrome.state.detectionTitle == detecting && chrome.state.value.detection,
+                        "Wake must restore the detecting indicator and clear the idle message without other events.")
+        }
     }
 
     @MainActor private static func checkAutoHideOpacity(_ session: CaptureSession, settings: SettingsStore,

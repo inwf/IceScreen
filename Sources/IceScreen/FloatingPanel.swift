@@ -252,7 +252,10 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
     func suspend(_ value: Bool, display: Bool) {
         if value { surface.cancelGesture() }
         if display { visibility.displaySleeping = value } else { visibility.systemSleeping = value }
+        let wasIdle = idle
         syncRunning()
+        // The first frame after wake sees a reset detector and won't clear an old idle message.
+        if wasIdle != idle { updateStatus() }
     }
 
     func setViewport(_ value: Viewport, sourceSize updatedSize: CGSize? = nil) {

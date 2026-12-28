@@ -14,6 +14,10 @@
 - Ordinary floating panels load controls and shading on demand. With auto-hide off, panels track pointer entry and exit instead of every movement.
 - Panels share source window checks. Enhanced capture skips unnecessary main-thread callbacks after rendering, and IceScreen releases the window list once capture requests finish.
 
+### Fixed
+
+- The idle message and indicator could stay visible after the display or Mac woke up, even while the captured content was changing.
+
 ---
 
 ### 新增
@@ -27,6 +31,10 @@
 - 捕获前台窗口时减少辅助功能查询。按空格预览完整窗口时，可直接显示符合条件的画面。
 - 普通浮窗按需加载控件和遮罩。关闭自动隐藏时，浮窗只跟踪指针移入和移出，无需处理每次移动。
 - 多个浮窗共享同一轮来源窗口检查。画面增强渲染完成后，减少不必要的主线程回调。捕获请求处理完毕后释放窗口列表。
+
+### 修复
+
+- 修复显示器或 Mac 唤醒后，来源画面已恢复变化，浮窗却仍显示空闲提示和空闲图标的问题。
 
 ## 1.2.17 — 2026-12-12
 

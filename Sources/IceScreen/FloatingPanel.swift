@@ -131,7 +131,6 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
         panel.isOpaque = false
         panel.isMovableByWindowBackground = false
         panel.hasShadow = true
-        panel.acceptsMouseMovedEvents = true
         panel.minSize = CGSize(width: 80, height: 40)
         panel.contentAspectRatio = CGSize(width: ratio, height: 1)
         panel.contentView = surface
@@ -341,9 +340,12 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
     }
 
     func updateMedia(_ snapshots: [MediaSnapshot]) {
-        mediaSnapshot = mediaEnabled ? MediaSnapshot.match(snapshots, pid: source.owningApplication?.processID ?? 0,
-                                                          bundleID: bundleID, title: title) : nil
-        updateStatus()
+        let match = mediaEnabled && !snapshots.isEmpty
+            ? MediaSnapshot.match(snapshots, pid: source.owningApplication?.processID ?? 0, bundleID: bundleID, title: title)
+            : nil
+        guard match != mediaSnapshot else { return }
+        mediaSnapshot = match
+        if surface.isHovered { updateStatus() }
     }
     func mediaAction(_ action: String, position: Double? = nil) {
         guard let mediaSnapshot else { return }
@@ -366,7 +368,9 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
         let focused = windowID == source.windowID
         if !focused && focusTask == nil { preserveOnSourceFocus = false }
         if focused && behavior == .close && !preserveOnSourceFocus { close(); return }
-        sourcePaused = focused && behavior == .pause
+        let pause = focused && behavior == .pause
+        guard sourcePaused != pause else { return }
+        sourcePaused = pause
         syncRunning()
         updateStatus()
     }
@@ -518,9 +522,11 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
         guard !closed else { return }
         let inside = panel.frame.contains(point)
         surface.setHovered(inside)
-        let previous = autoHidden
-        visibility.updatePointer(inside: inside, autoHide: autoHide)
-        if previous != autoHidden { applyAutoHidden() }
+        var updated = visibility
+        updated.updatePointer(inside: inside, autoHide: autoHide)
+        guard updated.automaticallyHidden != autoHidden else { return }
+        visibility = updated
+        applyAutoHidden()
     }
 
     private func applyAutoHidden(animated: Bool = true) {
@@ -553,11 +559,11 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
         pointerMoved(to: NSEvent.mouseLocation)
     }
 
+    func needsGeometryCheck(at now: TimeInterval) -> Bool {
+        !closed && !visibility.systemSleeping && !visibility.displaySleeping && now - lastGeometryCheck >= 2
+    }
+
     func tick(at now: TimeInterval) {
-        if !visibility.systemSleeping, !visibility.displaySleeping, now - lastGeometryCheck >= 2 {
-            lastGeometryCheck = now
-            checkSourceGeometry()
-        }
         if detectedChangeUntil > 0, now >= detectedChangeUntil { detectedChangeUntil = 0; updateStatus() }
         guard idleDetection, !detectionSuspended else { return }
         if detection.tick(at: now, idleAfter: idleSeconds) == .idle {
@@ -567,13 +573,13 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
         }
     }
 
-    func refreshSourceState() { checkSourceGeometry() }
-
-    private func checkSourceGeometry() {
+    func refreshSourceState(using snapshot: SourceGeometrySnapshot? = nil) {
         guard !closed else { return }
+        let geometry = snapshot ?? SourceGeometrySnapshot(windowIDs: [source.windowID])
+        lastGeometryCheck = geometry.capturedAt
         let entry: [String: Any]
         do {
-            guard let validated = try focusTarget.validate() else { return }
+            guard let validated = try focusTarget.validate(in: geometry) else { return }
             entry = validated
         } catch is SourceFocusPending {
             return
@@ -584,9 +590,9 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
         }
         guard let bounds = entry[kCGWindowBounds as String] as? [String: Any],
               let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), frame.width > 0, frame.height > 0 else { return }
-        let enabled = (CFPreferencesCopyAppValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString) as? Bool) == true
+        let enabled = geometry.stageManagerEnabled
         var fullSize = sourceSize
-        let possibleThumbnail = enabled && StageManagerGeometry.isThumbnailShape(frame, screens: SourceWindowRecovery.screens)
+        let possibleThumbnail = enabled && StageManagerGeometry.isThumbnailShape(frame, screens: geometry.screens)
         if possibleThumbnail, let pid = source.owningApplication?.processID {
             do {
                 let element = try SourceWindowRecovery.element(pid: pid, id: source.windowID)
@@ -596,8 +602,8 @@ final class CaptureSession: NSObject, ObservableObject, Identifiable, NSWindowDe
                 Self.interactionLog.debug("Stage geometry unavailable: \(error.localizedDescription, privacy: .public)")
             }
         }
-        let inactive = StageManagerGeometry.isInactive(enabled: enabled, frame: frame, fullSize: fullSize,
-                                                      screens: SourceWindowRecovery.screens)
+        let inactive = enabled && StageManagerGeometry.isInactive(enabled: enabled, frame: frame, fullSize: fullSize,
+                                                      screens: geometry.screens)
         if stageInactive != inactive {
             stageInactive = inactive
             syncRunning()
@@ -747,11 +753,11 @@ final class PanelSurface: NSView {
             updateHint()
         }
     }
-    private var controls: PanelChromeHost!
+    private var controls: PanelChromeHost?
     private let dim = PanelDimView()
     private var statusMessage: String?
     private var tracking: NSTrackingArea?
-    private var hovered = false
+    private(set) var isHovered = false
     private var detectionEnabled = false
     var onContentClick: (() -> Void)? { didSet { input.onClick = onContentClick } }
     var showHints = true { didSet { updateHint() } }
@@ -778,9 +784,6 @@ final class PanelSurface: NSView {
         addSubview(input)
         addSubview(dim)
         addSubview(resizeInput)
-        controls = PanelChromeHost(state: chromeState)
-        controls.frame = bounds
-        addSubview(controls)
         chromeState.perform = { [weak self] action in self?.perform(action) }
         chromeState.seek = { [weak self] in self?.owner?.mediaAction("seek", position: $0) }
         chromeState.seeking = { [weak self] active in
@@ -806,8 +809,9 @@ final class PanelSurface: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        guard tracking == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect,
+                                                       .enabledDuringMouseDrag], owner: self)
         tracking = area
         addTrackingArea(area)
     }
@@ -818,14 +822,14 @@ final class PanelSurface: NSView {
         frameView.frame = bounds
         input.frame = frameView.frame
         dim.frame = bounds
-        controls.frame = bounds
+        controls?.frame = bounds
         let resize = chromeState.regions(in: bounds.size).first { $0.id == .resize }
         resizeInput.frame = resize?.frame ?? .zero
         resizeInput.isHidden = resize == nil
     }
     private func updateControls() {
         var value = chromeState.value
-        value.hovered = hovered
+        value.hovered = isHovered
         value.detection = detectionEnabled
         value.showHints = showHints
         value.clickToFocus = clickToFocus
@@ -839,6 +843,13 @@ final class PanelSurface: NSView {
             value.media = owner.mediaSnapshot
             value.mediaSeek = owner.mediaSeekEnabled
             value.stageInactive = owner.stageInactive
+        }
+        // An ordinary panel can display its first frame without loading SwiftUI.
+        if controls == nil && (value.hovered || value.detection || value.message != nil) {
+            let host = PanelChromeHost(state: chromeState)
+            controls = host
+            host.frame = bounds
+            addSubview(host)
         }
         if value != chromeState.value {
             if value.hovered != chromeState.value.hovered && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -854,15 +865,15 @@ final class PanelSurface: NSView {
         needsLayout = true
     }
     func setHovered(_ value: Bool) {
-        guard hovered != value else { return }
-        hovered = value
+        guard isHovered != value else { return }
+        isHovered = value
         updateHint()
         needsLayout = true
     }
 
     private func updateHint() {
         updateControls()
-        dim.isHidden = !hovered || !dimOnHover
+        dim.setVisible(isHovered && dimOnHover)
         input.toolTip = sourceAppName ?? ((clickToFocus ? L10n.text("单击切换来源与上一个窗口 · ", "Click to switch between the source and previous window · ") : "") + L10n.text("双击返回并关闭 · 双击 \(triggerLabel) 切换自动隐藏 · Delete 关闭", "Double-click to focus & close · Double-tap \(triggerLabel) to toggle auto-hide · Delete to close"))
         needsLayout = true
     }
@@ -874,10 +885,12 @@ final class PanelSurface: NSView {
     }
     func cancelGesture() { input.cancelGesture(); owner?.endMagnification() }
     func control(atWindowPoint point: NSPoint) -> PanelAction? {
-        controls.region(at: controls.convert(point, from: nil))?.id
+        guard let controls else { return nil }
+        return controls.region(at: controls.convert(point, from: nil))?.id
     }
     private func target(at local: NSPoint) -> NSView? {
         guard !isHidden, bounds.contains(local) else { return nil }
+        guard let controls else { return input }
         layoutSubtreeIfNeeded()
         if controls.region(at: controls.convert(local, from: self))?.id == .resize { return resizeInput }
         return controls.hitTest(local) ?? input
@@ -906,28 +919,34 @@ final class PanelSurface: NSView {
 
 final class PanelDimView: NSView {
     override var isFlipped: Bool { true }
-    private let top = NSHostingView(rootView: PanelEdgeScrim(top: true, strength: Preferences().hoverBlur))
-    private let bottom = NSHostingView(rootView: PanelEdgeScrim(top: false, strength: Preferences().hoverBlur))
+    private var top: NSHostingView<PanelEdgeScrim>?
+    private var bottom: NSHostingView<PanelEdgeScrim>?
     var strength: Double = Preferences().hoverBlur {
         didSet {
             guard strength != oldValue else { return }
-            top.rootView = PanelEdgeScrim(top: true, strength: strength)
-            bottom.rootView = PanelEdgeScrim(top: false, strength: strength)
+            top?.rootView = PanelEdgeScrim(top: true, strength: strength)
+            bottom?.rootView = PanelEdgeScrim(top: false, strength: strength)
         }
     }
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        top.sizingOptions = []
-        bottom.sizingOptions = []
-        addSubview(top)
-        addSubview(bottom)
+    func setVisible(_ visible: Bool) {
+        if visible, top == nil {
+            let top = NSHostingView(rootView: PanelEdgeScrim(top: true, strength: strength))
+            let bottom = NSHostingView(rootView: PanelEdgeScrim(top: false, strength: strength))
+            top.sizingOptions = []
+            bottom.sizingOptions = []
+            self.top = top
+            self.bottom = bottom
+            addSubview(top)
+            addSubview(bottom)
+            needsLayout = true
+        }
+        isHidden = !visible
     }
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     override func layout() {
         super.layout()
         let height = min(52, bounds.height * 0.25)
-        top.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
-        bottom.frame = CGRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
+        top?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        bottom?.frame = CGRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
     }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

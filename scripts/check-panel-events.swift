@@ -1,5 +1,6 @@
 import AppKit
 import CoreVideo
+import ScreenCaptureKit
 import QuartzCore
 import SwiftUI
 import IceCore
@@ -75,6 +76,13 @@ enum PanelEventChecks {
         lower.orderFrontRegardless()
         upper.orderFrontRegardless()
         settle()
+        let ids = panels.map { CGWindowID($0.windowNumber) }
+        let snapshot = SourceGeometrySnapshot(windowIDs: Set(ids))
+        for id in ids {
+            let single = SourceGeometrySnapshot(windowIDs: [id])
+            precondition(snapshot[id]?[kCGWindowOwnerPID as String] as? pid_t == getpid())
+            precondition(single[id]?[kCGWindowNumber as String] as? CGWindowID == id)
+        }
         let hitWindowNumber = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
         let panelState = panels.map {
             "number=\($0.windowNumber), visible=\($0.isVisible), activeSpace=\($0.isOnActiveSpace), ignoresMouse=\($0.ignoresMouseEvents), frame=\($0.frame)"
@@ -1219,6 +1227,20 @@ enum PanelEventChecks {
         output.onActivity = { events.append($0) }
         output.setRunning(true)
         let original = buffer(80)
+        var format: CMVideoFormatDescription?
+        precondition(CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: original,
+                                                                 formatDescriptionOut: &format) == noErr)
+        var sample: CMSampleBuffer?
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        precondition(CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: original,
+            formatDescription: format!, sampleTiming: &timing, sampleBufferOut: &sample) == noErr)
+        precondition(StreamOutput.completeFrame(sample!) == nil)
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample!, createIfNecessary: true)!
+        let frameInfo = (attachments as NSArray).firstObject as! NSMutableDictionary
+        frameInfo[SCStreamFrameInfo.status.rawValue] = SCFrameStatus.idle.rawValue
+        precondition(StreamOutput.completeFrame(sample!) == nil)
+        frameInfo[SCStreamFrameInfo.status.rawValue] = SCFrameStatus.complete.rawValue
+        precondition(StreamOutput.completeFrame(sample!) === original)
         output.queue.sync { output.acceptFrame(original) }
         output.configureIdle(true)
         output.queue.sync {}
@@ -1284,17 +1306,26 @@ enum PanelEventChecks {
                          "Window-coordinate targeting must preserve native button handling.")
         }
 
+        let detectionOnly = PanelSurface(frame: surface.frame)
+        detectionOnly.update(idle: false, detection: true, message: nil)
+        precondition(detectionOnly.subviews.contains { $0 is PanelChromeHost })
+        let messageOnly = PanelSurface(frame: surface.frame)
+        messageOnly.update(idle: false, detection: false, message: "Paused")
+        precondition(messageOnly.subviews.contains { $0 is PanelChromeHost })
         precondition(hit(24, 24) is PanelInput, "Hidden controls must leave content interactive.")
         precondition(surface.layer!.masksToBounds == false,
                      "The glass control hierarchy must remain outside the content clipping layer.")
         precondition(surface.frameView.layer!.masksToBounds,
                      "Capture content must still be clipped to its rounded shape.")
+        precondition(!surface.subviews.contains { $0 is PanelChromeHost } &&
+                     surface.subviews.compactMap { $0 as? PanelDimView }.allSatisfy { $0.subviews.isEmpty },
+                     "Ordinary capture must not create hidden SwiftUI controls or edge gradients.")
+        surface.setHovered(true)
         guard let chrome = surface.subviews.compactMap({ $0 as? PanelChromeHost }).first else {
             fatalError("Missing floating control host.")
         }
         precondition(!chrome.isOpaque && !chrome.clipsToBounds,
                      "The glass host must preserve transparency and the effect edges.")
-        surface.setHovered(true)
         checkButton(24, 24, .close)
         checkButton(340, 19, .detection)
         checkButton(65, 19, .frameRate)
@@ -1378,7 +1409,7 @@ enum PanelEventChecks {
         surface.layoutSubtreeIfNeeded()
         for shade in surface.subviews.compactMap({ $0 as? PanelDimView }) {
             let center = CGPoint(x: shade.bounds.midX, y: shade.bounds.midY)
-            precondition(shade.subviews.allSatisfy { !$0.frame.contains(center) },
+            precondition(shade.subviews.count == 2 && shade.subviews.allSatisfy { !$0.frame.contains(center) },
                          "Hover shading must leave the center of the capture untouched.")
             precondition(shade.hitTest(center) == nil, "Edge effects must not intercept content input.")
         }

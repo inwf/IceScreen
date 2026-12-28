@@ -22,6 +22,10 @@ final class WindowCatalog: ObservableObject {
         refreshTask = nil
     }
 
+    func discardWindows() {
+        windows.removeAll()
+    }
+
     private func loadWindows() async {
         loading = true
         defer { loading = false }

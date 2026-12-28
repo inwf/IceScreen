@@ -11,6 +11,8 @@
 - IceScreen releases the Settings window and preview images about one second after you close it, down from three minutes. Imported images are decoded at a size suited to the preview.
 - Quick region capture skips rectangle detection when Accessibility already identifies the target and scans for black and white borders without copying each row and column.
 - Capturing the front window makes fewer Accessibility requests. Space previews display compatible frames directly.
+- Ordinary floating panels load controls and shading on demand. With auto-hide off, panels track pointer entry and exit instead of every movement.
+- Panels share source window checks. Enhanced capture skips unnecessary main-thread callbacks after rendering, and IceScreen releases the window list once capture requests finish.
 
 ---
 
@@ -23,6 +25,8 @@
 - 关闭设置后，IceScreen 释放设置窗口和预览图片的等待时间从 3 分钟缩短到约 1 秒。导入图片时按预览所需的尺寸解码。
 - 快速局部捕获通过辅助功能找到目标后，会跳过矩形识别。检测黑白边框时不再逐行逐列复制像素。
 - 捕获前台窗口时减少辅助功能查询。按空格预览完整窗口时，可直接显示符合条件的画面。
+- 普通浮窗按需加载控件和遮罩。关闭自动隐藏时，浮窗只跟踪指针移入和移出，无需处理每次移动。
+- 多个浮窗共享同一轮来源窗口检查。画面增强渲染完成后，减少不必要的主线程回调。捕获请求处理完毕后释放窗口列表。
 
 ## 1.2.17 — 2026-12-12
 

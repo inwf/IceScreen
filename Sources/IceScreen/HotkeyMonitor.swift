@@ -32,6 +32,8 @@ final class HotkeyMonitor {
     var onGestureReset: (() -> Void)?
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    private var motionTap: CFMachPort?
+    private var motionSource: CFRunLoopSource?
     private var functionGesture = FunctionKeyGesture()
     private var consumedKeys: Set<UInt16> = []
     private var previewKeyHeld = false
@@ -53,7 +55,7 @@ final class HotkeyMonitor {
     func start() -> Bool {
         if tap != nil { return true }
         var mask = [CGEventType.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp,
-                    .leftMouseDragged, .mouseMoved, .rightMouseDown, .otherMouseDown, .scrollWheel]
+                    .leftMouseDragged]
             .reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
         for type in Self.gestureTypes { mask |= CGEventMask(1) << type }
         let callback: CGEventTapCallBack = { proxy, type, event, context in
@@ -63,9 +65,28 @@ final class HotkeyMonitor {
                 return monitor.handle(type: type, event: event, proxy: proxy) ? nil : Unmanaged.passUnretained(event)
             }
         }
+        // Motion and scroll only interrupt pending clicks. Create this tap
+        // first so the main tap is inserted upstream and never sees its replay.
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let motionMask = [CGEventType.mouseMoved, .rightMouseDown, .otherMouseDown, .scrollWheel]
+            .reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+        let motion = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+                                       options: .defaultTap, eventsOfInterest: motionMask,
+                                       callback: callback, userInfo: context)
+        if let motion { CGEvent.tapEnable(tap: motion, enable: false) }
+        else { mask |= motionMask }
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
                                          options: .defaultTap, eventsOfInterest: mask,
-                                         callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
+                                         callback: callback, userInfo: context) else {
+            if let motion { CFMachPortInvalidate(motion) }
+            return false
+        }
+        if let motion {
+            motionTap = motion
+            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, motion, 0)
+            motionSource = source
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        }
         self.tap = tap
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         self.source = source
@@ -80,6 +101,9 @@ final class HotkeyMonitor {
         updateClickTimer()
         if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        if let motionTap { CFMachPortInvalidate(motionTap) }
+        if let motionSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), motionSource, .commonModes) }
+        motionTap = nil; motionSource = nil
         tap = nil; source = nil
         functionGesture.reset()
         consumedKeys.removeAll()
@@ -103,6 +127,7 @@ final class HotkeyMonitor {
     }
 
     private func updateClickTimer() {
+        if let motionTap { CGEvent.tapEnable(tap: motionTap, enable: clicks.deadline != nil) }
         clickTimer?.invalidate()
         clickTimer = nil
         guard let deadline = clicks.deadline else { return }
@@ -118,6 +143,7 @@ final class HotkeyMonitor {
     }
 
     private func handle(type: CGEventType, event: CGEvent, proxy: CGEventTapProxy) -> Bool {
+        if type == .mouseMoved && clicks.deadline == nil { return false }
         if event.getIntegerValueField(.eventSourceUserData) == Self.replayMarker { return false }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             onGestureReset?()
@@ -131,7 +157,7 @@ final class HotkeyMonitor {
             return false
         }
         if Self.gestureTypes.contains(type.rawValue) {
-            guard !recording, let gesture = NSEvent(cgEvent: event) else { return false }
+            guard !recording, onTrackpadGesture != nil || clicks.deadline != nil, let gesture = NSEvent(cgEvent: event) else { return false }
             // 普通触摸也使用 gesture 类型，不能打断正在判定的触控板双击。
             if gesture.type == .magnify, clicks.deadline != nil {
                 replay(clicks.flush(), proxy: proxy)

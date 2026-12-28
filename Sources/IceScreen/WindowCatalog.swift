@@ -27,55 +27,94 @@ final class WindowCatalog: ObservableObject {
         defer { loading = false }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-            windows = content.windows.filter {
-                $0.owningApplication?.processID != ProcessInfo.processInfo.processIdentifier
-                    && $0.owningApplication != nil && $0.windowLayer == 0
-                    && $0.frame.width >= 48 && $0.frame.height >= 48
-            }.sorted {
-                let lhs = $0.owningApplication?.applicationName ?? ""
-                let rhs = $1.owningApplication?.applicationName ?? ""
-                return lhs == rhs ? ($0.title ?? "") < ($1.title ?? "") : lhs < rhs
+            let ownPID = ProcessInfo.processInfo.processIdentifier
+            windows = content.windows.filter { window in
+                guard window.windowLayer == 0, let owner = window.owningApplication,
+                      owner.processID != ownPID else { return false }
+                let frame = window.frame
+                return frame.width >= 48 && frame.height >= 48
             }
             error = nil
         } catch { self.error = error.localizedDescription }
     }
 
     func resolve(_ request: CaptureRequest, preferredPID: pid_t?) throws -> SCWindow {
-        let candidates = windows.filter {
-            request.matches(appName: $0.owningApplication?.applicationName ?? "",
-                            bundleID: $0.owningApplication?.bundleIdentifier ?? "",
-                            title: $0.title ?? "", windowID: $0.windowID)
+        // Preserve the original fallback and tie order, sorting only actual matches.
+        func ordered(_ a: SCWindow, _ b: SCWindow) -> Bool {
+            let lhs = a.owningApplication?.applicationName ?? ""
+            let rhs = b.owningApplication?.applicationName ?? ""
+            return lhs == rhs ? (a.title ?? "") < (b.title ?? "") : lhs < rhs
         }
         if request.app == nil, request.window == nil, let preferredPID {
-            let focused = candidates.filter { $0.owningApplication?.processID == preferredPID }
+            let focused = windows.filter { $0.owningApplication?.processID == preferredPID }.sorted(by: ordered)
+            if focused.count == 1, focused[0].isOnScreen { return focused[0] }
             if let match = focusedWindow(in: focused, pid: preferredPID) { return match }
             if let visible = focused.first(where: \.isOnScreen) { return visible }
             throw RequestError.message(L10n.text("当前应用没有可捕获的窗口，请先聚焦需要捕获的窗口。", "The current app has no capturable window. Focus the window you want to capture first."))
         }
+        var candidates = windows.filter {
+            request.matches(appName: $0.owningApplication?.applicationName ?? "",
+                            bundleID: $0.owningApplication?.bundleIdentifier ?? "",
+                            title: $0.title ?? "", windowID: $0.windowID)
+        }
         guard !candidates.isEmpty else { throw RequestError.message(L10n.text("找不到匹配窗口，请确认应用已打开窗口。", "No matching window was found. Make sure the app has an open window.")) }
-        if candidates.count > 1, request.window != nil {
+        if candidates.count == 1 { return candidates[0] }
+        if request.window != nil {
             throw RequestError.message(L10n.text("有多个匹配窗口，请使用 --app 或数字窗口 ID 指定窗口。", "Multiple windows match. Use --app or a numeric window ID to choose one."))
         }
+        candidates.sort(by: ordered)
         if let pid = candidates.first?.owningApplication?.processID,
            let focused = focusedWindow(in: candidates, pid: pid) { return focused }
         return candidates.first(where: \.isOnScreen) ?? candidates[0]
     }
 
     private func focusedWindow(in candidates: [SCWindow], pid: pid_t) -> SCWindow? {
+        guard !candidates.isEmpty else { return nil }
         let app = AXUIElementCreateApplication(pid)
         var result: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &result) == .success,
               let result, CFGetTypeID(result) == AXUIElementGetTypeID() else { return nil }
+        if candidates.count == 1 { return candidates[0] }
         let element = unsafeBitCast(result, to: AXUIElement.self)
-        return candidates.min { matchScore(element, $0) < matchScore(element, $1) }
+        // Read one snapshot across the process boundary, then score each window once.
+        var titleValue: CFTypeRef?, positionValue: CFTypeRef?, sizeValue: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleValue)
+        AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue)
+        AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue)
+        var position = CGPoint.zero, size = CGSize.zero
+        if let value = positionValue, CFGetTypeID(value) == AXValueGetTypeID() {
+            AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cgPoint, &position)
+        }
+        if let value = sizeValue, CFGetTypeID(value) == AXValueGetTypeID() {
+            AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cgSize, &size)
+        }
+        let title = titleValue as? String
+        var best: SCWindow?
+        var bestScore = Double.infinity
+        for window in candidates {
+            let target = window.frame
+            let titlePenalty: Double = title == window.title ? 0 : 1
+            let score = titlePenalty + abs(position.x - target.minX) + abs(position.y - target.minY)
+                + abs(size.width - target.width) + abs(size.height - target.height)
+            if best == nil || score < bestScore {
+                best = window
+                bestScore = score
+            }
+        }
+        return best
     }
 
     func window(at point: CGPoint) -> SCWindow? {
+        var underPointer: [CGWindowID: SCWindow] = [:]
+        for window in windows where window.frame.contains(point) {
+            underPointer[window.windowID] = window
+        }
+        guard !underPointer.isEmpty else { return nil }
         let order = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
         for entry in order {
             guard let id = entry[kCGWindowNumber as String] as? UInt32,
-                  let window = windows.first(where: { $0.windowID == id }), window.frame.contains(point) else { continue }
+                  let window = underPointer[id] else { continue }
             return window
         }
         return nil
@@ -241,24 +280,6 @@ final class WindowCatalog: ObservableObject {
         let status = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         if status == .cannotComplete { throw SourceFocusPending(operation: L10n.text("置前来源窗口", "Raise source window")) }
         guard status == .success else { throw RequestError.message(L10n.text("置前来源窗口失败（辅助功能错误 \(status.rawValue)）。", "Unable to raise source window (accessibility error \(status.rawValue)).")) }
-    }
-
-    private func matchScore(_ element: AXUIElement, _ window: SCWindow, frame: CGRect? = nil, title: String? = nil) -> Double {
-        var titleValue: CFTypeRef?, positionValue: CFTypeRef?, sizeValue: CFTypeRef?
-        AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleValue)
-        AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue)
-        AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue)
-        var position = CGPoint.zero, size = CGSize.zero
-        if let value = positionValue, CFGetTypeID(value) == AXValueGetTypeID() {
-            AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cgPoint, &position)
-        }
-        if let value = sizeValue, CFGetTypeID(value) == AXValueGetTypeID() {
-            AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cgSize, &size)
-        }
-        let titlePenalty: Double = (titleValue as? String) == (title ?? window.title) ? 0 : 1
-        let target = frame ?? window.frame
-        return titlePenalty + abs(position.x - target.minX) + abs(position.y - target.minY)
-            + abs(size.width - target.width) + abs(size.height - target.height)
     }
 }
 #endif

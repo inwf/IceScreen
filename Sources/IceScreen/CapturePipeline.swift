@@ -86,8 +86,9 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         guard running else { return }
         mailbox.submit(buffer)
         lastFrame = buffer
+        guard detectIdle else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard detectIdle, now - lastSample >= 1 else { return }
+        guard now - lastSample >= 1 else { return }
         sample(buffer, at: now)
     }
 

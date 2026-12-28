@@ -80,7 +80,7 @@ final class QuickLookPreview {
         presentation = transition
         transition.start()
         let capture = CapturePipeline(source: session.source)
-        capture.output.mailbox.deliver = { [weak view] in view?.display($0) }
+        capture.output.mailbox.deliver = { [weak view] in view?.displayCapture($0) }
         capture.onError = { [weak self, weak transition] error in
             guard let self, self.presentation === transition else { return }
             self.close(animated: false)

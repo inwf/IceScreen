@@ -9,6 +9,8 @@
 ### Changed
 
 - IceScreen releases the Settings window and preview images about one second after you close it, down from three minutes. Imported images are decoded at a size suited to the preview.
+- Quick region capture skips rectangle detection when Accessibility already identifies the target and scans for black and white borders without copying each row and column.
+- Capturing the front window makes fewer Accessibility requests. Space previews display compatible frames directly.
 
 ---
 
@@ -19,6 +21,8 @@
 ### 变更
 
 - 关闭设置后，IceScreen 释放设置窗口和预览图片的等待时间从 3 分钟缩短到约 1 秒。导入图片时按预览所需的尺寸解码。
+- 快速局部捕获通过辅助功能找到目标后，会跳过矩形识别。检测黑白边框时不再逐行逐列复制像素。
+- 捕获前台窗口时减少辅助功能查询。按空格预览完整窗口时，可直接显示符合条件的画面。
 
 ## 1.2.17 — 2026-12-12
 

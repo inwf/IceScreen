@@ -20,18 +20,19 @@ enum SmartRegionCapture {
             contentFilter: SCContentFilter(desktopIndependentWindow: source), configuration: config)
         try Task.checkCancellation()
         return try await Task.detached(priority: .userInitiated) {
-            let request = VNDetectRectanglesRequest()
-            request.maximumObservations = 24
-            request.minimumConfidence = 0.65
-            request.minimumAspectRatio = 0.08
-            request.maximumAspectRatio = 1
-            request.minimumSize = 0.06
-            request.quadratureTolerance = 8
-            try VNImageRequestHandler(cgImage: image).perform([request])
-            let rectangles = (request.results ?? []).map { CaptureCandidate(rect: SmartCapture.fromVision($0.boundingBox)) }
-            let selection = SmartCapture.select(at: normalized, candidates: semantic + rectangles)
-            guard SmartCapture.detected(at: normalized, candidates: semantic + rectangles) != nil else { return selection }
-            return trimLetterbox(image, selection: selection, point: normalized)
+            let region = try SmartCapture.detected(at: normalized, semantic: semantic) {
+                let request = VNDetectRectanglesRequest()
+                request.maximumObservations = 24
+                request.minimumConfidence = 0.65
+                request.minimumAspectRatio = 0.08
+                request.maximumAspectRatio = 1
+                request.minimumSize = 0.06
+                request.quadratureTolerance = 8
+                try VNImageRequestHandler(cgImage: image).perform([request])
+                return (request.results ?? []).map { CaptureCandidate(rect: SmartCapture.fromVision($0.boundingBox)) }
+            }
+            guard let region else { return SmartCapture.select(at: normalized, candidates: []) }
+            return trimLetterbox(image, selection: Viewport(rect: region), point: normalized)
         }.value
     }
 
@@ -77,27 +78,7 @@ enum SmartRegionCapture {
             return true
         }
         guard drawn else { return selection }
-        let r = selection.sourceRect(in: CGSize(width: width, height: height)).integral
-        var left = max(0, Int(r.minX)), right = min(width - 1, Int(r.maxX) - 1)
-        var top = max(0, Int(r.minY)), bottom = min(height - 1, Int(r.maxY) - 1)
-        guard right - left > 20, bottom - top > 20 else { return selection }
-        func uniform(_ values: [UInt8]) -> Bool {
-            let black = values.filter { $0 <= 14 }.count
-            let white = values.filter { $0 >= 242 }.count
-            return max(black, white) >= Int(Double(values.count) * 0.99)
-        }
-        let maxY = max(1, (bottom - top) / 5), maxX = max(1, (right - left) / 5)
-        var t = 0, b = 0, l = 0, rr = 0
-        while t < maxY && uniform(Array(pixels[((top + t) * width + left)...((top + t) * width + right)])) { t += 1 }
-        while b < maxY && uniform(Array(pixels[((bottom - b) * width + left)...((bottom - b) * width + right)])) { b += 1 }
-        // 对称边框且能找到内容边界时才裁切，避免将白色页面当成边框。
-        if t >= 2 && b >= 2 && t < maxY && b < maxY && abs(t - b) <= max(3, (t + b) / 5) { top += t; bottom -= b }
-        while l < maxX && uniform((top...bottom).map { pixels[$0 * width + left + l] }) { l += 1 }
-        while rr < maxX && uniform((top...bottom).map { pixels[$0 * width + right - rr] }) { rr += 1 }
-        if l >= 2 && rr >= 2 && l < maxX && rr < maxX && abs(l - rr) <= max(3, (l + rr) / 5) { left += l; right -= rr }
-        let trimmed = CGRect(x: Double(left) / Double(width), y: Double(top) / Double(height),
-                             width: Double(right - left + 1) / Double(width), height: Double(bottom - top + 1) / Double(height))
-        return trimmed.contains(point) ? Viewport(rect: trimmed) : selection
+        return SmartCapture.trimLetterbox(pixels, width: width, height: height, selection: selection, point: point)
     }
 }
 #endif

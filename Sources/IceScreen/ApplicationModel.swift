@@ -436,7 +436,10 @@ final class ApplicationModel: ObservableObject {
         mouseLocal = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in self?.pointerMoved(); return event }
     }
 
-    private func pointerMoved() { sessions.forEach { $0.pointerMoved(to: NSEvent.mouseLocation) } }
+    private func pointerMoved() {
+        let point = NSEvent.mouseLocation
+        sessions.forEach { $0.pointerMoved(to: point) }
+    }
 
     private func stopSessionMonitoring() {
         magnification.reset()

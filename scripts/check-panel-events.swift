@@ -994,8 +994,12 @@ enum PanelEventChecks {
         opening.start()
         precondition(!opening.isRevealed && opening.clipView.layer!.opacity == 0,
                      "The preview must remain transparent until its first rendered frame.")
-        opening.frameView.display(pixels)
+        let tagged = AppearanceImage.makeBuffer(width: 320, height: 200, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)!
+        opening.frameView.displayCapture(tagged)
         wait { opening.isRevealed }
+        precondition(opening.frameView.layer?.contents as AnyObject? === CVPixelBufferGetIOSurface(tagged)!.takeUnretainedValue()
+                     && opening.frameView.layer?.sublayers?.contains(where: { $0 is CAMetalLayer }) != true,
+                     "The preview must present a tagged capture directly.")
         precondition(!opening.window.isKeyWindow && !opening.window.canBecomeKey,
                      "Preview animation must not acquire keyboard focus.")
         let clip = opening.clipView.layer!
@@ -1029,8 +1033,10 @@ enum PanelEventChecks {
         let replacement = PreviewPresentation(contentRect: rect, origin: origin, reduceMotion: true)
         defer { replacement.dispose() }
         replacement.start()
-        replacement.frameView.display(pixels)
+        replacement.frameView.displayCapture(pixels)
         wait { replacement.isRevealed }
+        precondition(replacement.frameView.layer?.sublayers?.contains(where: { $0 is CAMetalLayer }) == true,
+                     "Untagged preview frames must retain the Metal fallback.")
         precondition(replacement.clipView.layer!.animation(forKey: "preview.position") == nil
                      && replacement.clipView.layer!.animation(forKey: "preview.transform") == nil
                      && replacement.frameView.layer!.animation(forKey: "preview.transform") == nil,
@@ -1042,7 +1048,7 @@ enum PanelEventChecks {
         let cancelled = PreviewPresentation(contentRect: rect, origin: origin)
         cancelled.start()
         cancelled.dismiss(animated: true) {}
-        cancelled.frameView.display(pixels)
+        cancelled.frameView.displayCapture(tagged)
         settle()
         precondition(!cancelled.window.isVisible && !cancelled.isRevealed,
                      "Cancelling before the first frame must not reveal a late preview.")

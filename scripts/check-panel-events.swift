@@ -424,8 +424,11 @@ enum PanelEventChecks {
             precondition(SettingsStore(defaults: defaults).value.language == language, "Language must survive reloading saved preferences.")
             precondition(store.value.panelOpacity == 0.73 && store.value.autoHideOpacity == 0.28)
         }
-        precondition(AppearanceSample.image(dark: false, language: .english) !== AppearanceSample.image(dark: false, language: .chinese),
-                     "The built-in preview must retain separate samples for each language.")
+        let english = AppearanceSample.image(dark: false, language: .english)
+        precondition(AppearanceSample.image(dark: false, language: .english) === english)
+        precondition(AppearanceSample.image(dark: false, language: .chinese) !== english)
+        precondition(AppearanceSample.image(dark: false, language: .english) !== english,
+                     "The preview cache must keep only the latest language and appearance.")
         print("Passed native language persistence, live panel translation, and control geometry checks.")
     }
 
@@ -877,13 +880,13 @@ enum PanelEventChecks {
             CGImageDestinationAddImage(destination, context.makeImage()!, nil)
             precondition(CGImageDestinationFinalize(destination))
             let image = try AppearanceImage.load(from: png)
-            precondition(CVPixelBufferGetWidth(image.pixels) == 1024 && CVPixelBufferGetHeight(image.pixels) == 512,
+            precondition(CVPixelBufferGetWidth(image.pixels) == 640 && CVPixelBufferGetHeight(image.pixels) == 320,
                          "Imported images must be downsampled without changing their aspect ratio.")
             CVPixelBufferLockBaseAddress(image.pixels, .readOnly)
             let bytes = CVPixelBufferGetBaseAddress(image.pixels)!.assumingMemoryBound(to: UInt8.self)
-            let row = CVPixelBufferGetBytesPerRow(image.pixels) * 256
+            let row = CVPixelBufferGetBytesPerRow(image.pixels) * 160
             precondition(bytes[row + 128 * 4 + 2] == 255 && bytes[row + 128 * 4 + 3] == 255)
-            precondition(bytes[row + 900 * 4 + 3] == 0, "PNG alpha must survive decoding.")
+            precondition(bytes[row + 560 * 4 + 3] == 0, "PNG alpha must survive decoding.")
             CVPixelBufferUnlockBaseAddress(image.pixels, .readOnly)
             var rendered = false
             preview.surface.frameView.onFirstFrameRendered = { rendered = true }
@@ -935,7 +938,7 @@ enum PanelEventChecks {
             CGImageDestinationAddImage(jpeg, context.makeImage()!, [kCGImagePropertyOrientation: 6] as CFDictionary)
             precondition(CGImageDestinationFinalize(jpeg))
             let portrait = try AppearanceImage.load(from: rotated)
-            precondition(CVPixelBufferGetWidth(portrait.pixels) == 512 && CVPixelBufferGetHeight(portrait.pixels) == 1024,
+            precondition(CVPixelBufferGetWidth(portrait.pixels) == 180 && CVPixelBufferGetHeight(portrait.pixels) == 360,
                          "Image import must honor EXIF orientation.")
             let invalid = folder.appendingPathComponent("invalid.png")
             try Data("invalid image".utf8).write(to: invalid)
@@ -944,16 +947,20 @@ enum PanelEventChecks {
                 fatalError("Unreadable images must return an actionable error.")
             } catch AppearanceImage.ImageError.unreadable {}
             let images = AppearanceImageStore()
-            images.load(png)
+            precondition(!images.acceptDrop([]) && !images.acceptDrop([png, rotated]))
+            precondition(!images.acceptDrop([URL(string: "https://example.org/image.png")!]))
+            precondition(!images.isLoading && !images.hasSelection)
+            images.load(invalid)
+            precondition(images.acceptDrop([png]))
             wait("The imported preview must finish decoding.") { !images.isLoading }
-            precondition(images.error == nil && images.image != nil && images.hasSelection)
+            precondition(images.error == nil && images.image?.name == png.lastPathComponent && images.hasSelection)
             let originalID = images.image!.id
             images.releaseDecodedImage()
             precondition(images.image == nil && images.hasSelection, "Cache cleanup must preserve the selected file reference.")
             images.restoreIfNeeded()
             wait("The selected preview must decode again after cleanup.") { !images.isLoading }
             precondition(images.error == nil && images.image?.id != originalID && images.image != nil)
-            precondition(CVPixelBufferGetWidth(images.image!.pixels) == 1024)
+            precondition(CVPixelBufferGetWidth(images.image!.pixels) == 640)
             images.releaseDecodedImage()
             images.restoreIfNeeded()
             images.reset()

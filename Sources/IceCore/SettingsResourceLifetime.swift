@@ -2,6 +2,9 @@ import Foundation
 
 @MainActor
 public final class SettingsResourceLifetime {
+    // Allow an immediate reopen without keeping a hidden view tree alive for minutes.
+    public nonisolated static let defaultDelay: Duration = .seconds(1)
+
     private enum State { case unused, open, closed, released }
     private var state = State.unused
     private var pressureElevated = false
@@ -9,7 +12,7 @@ public final class SettingsResourceLifetime {
     private let delay: Duration
     private let release: @MainActor () -> Void
 
-    public init(delay: Duration = .seconds(180), release: @escaping @MainActor () -> Void) {
+    public init(delay: Duration = SettingsResourceLifetime.defaultDelay, release: @escaping @MainActor () -> Void) {
         self.delay = delay
         self.release = release
     }

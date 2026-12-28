@@ -221,7 +221,9 @@ Each panel runs one command at a time and skips new events while it runs. A comm
 
 ## Appearance and performance
 
-**Settings → Appearance** has a live preview at the top. Use the built-in sample or **Choose image…** to try settings on your own picture; **Compare original** shows the image without enhancement. When you switch images or reset the sample, the new original stays visible while enhancement runs or if it fails.
+**Settings → Appearance** has a live preview at the top. Use the built-in sample, drag an image from Finder onto the preview, or click **Choose image…**. Dragging a file skips the system file picker. **Compare original** shows the image without enhancement. When you switch images or reset the sample, the new original stays visible while enhancement runs or if it fails.
+
+About a second after you close Settings, IceScreen releases the window and preview images. During the same app session, reopening Appearance reloads your selected image from its original file.
 
 | Setting | Default |
 | --- | --- |

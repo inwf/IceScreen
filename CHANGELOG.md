@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Drag an image from Finder onto the Appearance preview to try it without opening the system file picker.
+
+### Changed
+
+- IceScreen releases the Settings window and preview images about one second after you close it, down from three minutes. Imported images are decoded at a size suited to the preview.
+
+---
+
+### 新增
+
+- 可以从访达将图片拖到「外观」的即时预览区，无需打开系统文件选择器。
+
+### 变更
+
+- 关闭设置后，IceScreen 释放设置窗口和预览图片的等待时间从 3 分钟缩短到约 1 秒。导入图片时按预览所需的尺寸解码。
+
 ## 1.2.17 — 2026-12-12
 
 ### Changed

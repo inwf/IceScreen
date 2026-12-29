@@ -23,6 +23,25 @@ import CryptoKit
 import OSLog
 
 enum ApplicationIdentity {
+    private static let ownBundleID = Bundle.main.bundleIdentifier
+
+    // The picker runs the same app with a different PID. Its activation can
+    // arrive after the picker has already been dismissed.
+    static func isIceScreen(processID: pid_t, bundleID: String?) -> Bool {
+        if processID == getpid() { return true }
+        if let ownID = ownBundleID, !ownID.isEmpty,
+           let bundleID, !bundleID.isEmpty { return bundleID == ownID }
+        // A development build may run without an app bundle.
+        guard let executable = Bundle.main.executableURL else { return false }
+        return NSRunningApplication(processIdentifier: processID)?.executableURL == executable
+    }
+
+    static func externalPID(_ app: NSRunningApplication?) -> pid_t? {
+        guard let app, !app.isTerminated, app.processIdentifier > 0,
+              !isIceScreen(processID: app.processIdentifier, bundleID: app.bundleIdentifier) else { return nil }
+        return app.processIdentifier
+    }
+
     @MainActor static func prepare() {
         let bundle = Bundle.main
         guard bundle.bundleURL.pathExtension == "app" else { return }

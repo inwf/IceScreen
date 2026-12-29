@@ -32,19 +32,24 @@ enum AppearanceImagePicker {
             panel.begin { response in
                 guard !parent.isCancelled else { return }
                 parent.cancel()
-                if app.isActive, getppid() != 1, let owner = NSRunningApplication(processIdentifier: getppid()) {
-                    app.yieldActivation(to: owner)
-                    owner.activate(from: .current, options: [])
-                }
-                if response == .OK, let url = panel.url {
-                    do { try sendSelection(url) }
-                    catch { exit(1) }
-                }
-                app.terminate(nil)
+                finish(selection: response == .OK ? panel.url : nil)
             }
             parent.resume()
         }
         app.run()
+    }
+
+    static func finish(selection: URL?) {
+        let parentPID = getppid()
+        if NSApp.isActive, parentPID != 1, let owner = NSRunningApplication(processIdentifier: parentPID) {
+            NSApp.yieldActivation(to: owner)
+            owner.activate(from: .current, options: [])
+        }
+        if let selection {
+            do { try sendSelection(selection) }
+            catch { exit(1) }
+        }
+        NSApp.terminate(nil)
     }
 
     static func sendSelection(_ url: URL) throws {

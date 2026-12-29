@@ -65,7 +65,7 @@ final class ApplicationModel: ObservableObject {
 
     init(settings store: SettingsStore? = nil) {
         self.settings = store ?? SettingsStore()
-        lastExternalPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        lastExternalPID = ApplicationIdentity.externalPID(NSWorkspace.shared.frontmostApplication)
         hotkeys.shortcut = settings.value.shortcut
         hotkeys.regionShortcut = settings.value.effectiveRegionShortcut
         hotkeys.closeAllShortcut = settings.value.closeAllShortcut
@@ -165,8 +165,8 @@ final class ApplicationModel: ObservableObject {
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] notice in
             MainActor.assumeIsolated {
                 guard let self, let app = notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                if app.processIdentifier != ProcessInfo.processInfo.processIdentifier { self.lastExternalPID = app.processIdentifier }
-                else { self.checkPermissions() }
+                if let pid = ApplicationIdentity.externalPID(app) { self.lastExternalPID = pid }
+                else if app.processIdentifier == getpid() { self.checkPermissions() }
                 if !self.sessions.isEmpty {
                     self.scheduleStageRefresh()
                     self.updateFocusMonitoring(app.processIdentifier, refresh: true)
@@ -273,10 +273,8 @@ final class ApplicationModel: ObservableObject {
         receive(request, toggleExisting: true)
     }
 
-    private func preferredPID() -> pid_t? {
-        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-           pid != ProcessInfo.processInfo.processIdentifier { return pid }
-        return lastExternalPID
+    func preferredPID() -> pid_t? {
+        ApplicationIdentity.externalPID(NSWorkspace.shared.frontmostApplication) ?? lastExternalPID
     }
 
     func quickCapture(at point: CGPoint) {

@@ -28,6 +28,10 @@ enum SourceFocusChecks {
         setbuf(stdout, nil)
         let app = NSApplication.shared
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == AppearanceImagePicker.argument {
+            runPickerFixture(app)
+            return
+        }
         if arguments.first == "--fixture" {
             app.setActivationPolicy(.regular)
             app.finishLaunching()
@@ -372,6 +376,80 @@ enum SourceFocusChecks {
         b.close()
         try require(!model.preview.isPresented && model.sessions.isEmpty, "Closing the preview owner must dismiss its preview.")
         try await checkQuickRegionTransition(source: source, model: model)
+        try await checkPickerCapture(source: source, model: model)
+    }
+
+    // Give the actual picker subprocess an AppKit window and wait for the
+    // parent to observe activation before simulating Open or Cancel.
+    @MainActor private static func runPickerFixture(_ app: NSApplication) {
+        let path = ProcessInfo.processInfo.environment["ICESCREEN_TEST_PICKER_RESULT"]!
+        let result = URL(fileURLWithPath: path)
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+        let window = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 300, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.makeKeyAndOrderFront(nil)
+        app.activate(ignoringOtherApps: true)
+        Task { @MainActor in
+            for _ in 0..<600 {
+                if let data = try? Data(contentsOf: result) {
+                    AppearanceImagePicker.finish(selection: data.isEmpty ? nil : result)
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            exit(1)
+        }
+        withExtendedLifetime(window) { app.run() }
+    }
+
+    @MainActor private static func checkPickerCapture(source: SCWindow, model: ApplicationModel) async throws {
+        let controller = SettingsWindowController(model: model)
+        controller.state.selection = .appearance
+        defer { controller.window?.close() }
+        let images = controller.state.images
+        let sample = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 64, bitsPerSample: 8,
+                                      samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        memset(sample.bitmapData!, 255, sample.bytesPerRow * sample.pixelsHigh)
+        try await model.catalog.focus(source)
+        controller.show()
+        try await wait("settings_before_picker") { NSApp.isActive && model.preferredPID() == source.owningApplication?.processID }
+        for select in [true, false] {
+            let action = select ? "open" : "cancel"
+            let result = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).tiff")
+            defer { try? FileManager.default.removeItem(at: result) }
+            setenv("ICESCREEN_TEST_PICKER_RESULT", result.path, 1)
+            controller.chooseImage()
+            unsetenv("ICESCREEN_TEST_PICKER_RESULT")
+            guard let pid = images.picker.processIdentifier else { throw RequestError.message("Picker did not start.") }
+            try await wait("activate_picker_\(action)") { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+            try require(model.preferredPID() == source.owningApplication?.processID, "The active picker must not become the capture target.")
+            let data = select ? sample.tiffRepresentation! : Data()
+            try data.write(to: result, options: .atomic)
+            try await wait("return_from_picker_\(action)") {
+                if let error = images.error { throw RequestError.message(error) }
+                return images.picker.processIdentifier == nil && !images.isLoading && NSApp.isActive
+                    && NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
+            }
+            if select { try require(images.image?.name == result.lastPathComponent, "The picker must deliver the image.") }
+            try require(controller.window?.isVisible == true, "Settings must remain open.")
+            model.hotkeys.onCapture?(false)
+            try await wait("capture_after_picker_\(action)") {
+                if let error = model.error ?? model.sessions.first?.failure { throw RequestError.message(error) }
+                return model.sessions.first?.hasCapturedFrame == true
+            }
+            try require(model.sessions.first?.source.windowID == source.windowID, "Capture must still use the original external window.")
+            model.closeAll()
+        }
+        model.captureFocused(region: true)
+        try await wait("region_capture_after_picker") {
+            if let error = model.error { throw RequestError.message(error) }
+            return model.selector.isPresented
+        }
+        try require(NSWorkspace.shared.frontmostApplication?.processIdentifier == source.owningApplication?.processID,
+                    "Region capture must focus the original external app.")
+        model.hotkeys.onCapture?(true)
     }
 
     @MainActor private static func checkQuickRegionTransition(source: SCWindow, model: ApplicationModel) async throws {

@@ -11,6 +11,11 @@ enum IceScreenApp {
     @MainActor
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.count == 2, arguments[0] == AppearanceImagePicker.argument,
+           let language = AppLanguage(rawValue: arguments[1]) {
+            AppearanceImagePicker.run(language: language)
+            return
+        }
         #if MEMORY_COMPARISON
         if MemoryComparison.handlePermissionOrRelaunch(arguments) { return }
         let request: CaptureRequest? = nil

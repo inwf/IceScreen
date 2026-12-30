@@ -150,7 +150,7 @@ enum SourceFocusChecks {
         session.onFocus = { window in
             requests += 1
             NativeFocusDiagnostics.event("focus_callback_started", details: ["request": requests, "windowID": window.windowID])
-            try await catalog.focus(window)
+            try await NativeFocusDiagnostics.focus(window, using: catalog)
             confirmations += 1
             NativeFocusDiagnostics.event("focus_callback_confirmed", details: ["confirmation": confirmations, "windowID": window.windowID])
             print("Confirmed fixture return \(confirmations).")
@@ -340,7 +340,11 @@ enum SourceFocusChecks {
         settings.value.detectionNotifications = false
         settings.value.detectionCommand = ""
         let model = ApplicationModel(settings: settings)
-        defer { model.shutdown(); settings.value = previous }
+        NativeFocusDiagnostics.track(model)
+        let observation = model.$sessions.sink { sessions in
+            NativeFocusDiagnostics.event("session_sources", details: ["windows": sessions.map { $0.source.windowID }])
+        }
+        defer { observation.cancel(); model.shutdown(); settings.value = previous }
         let left = Viewport(rect: CGRect(x: 0, y: 0, width: 0.4, height: 1))
         let right = Viewport(rect: CGRect(x: 0.6, y: 0, width: 0.4, height: 1))
         model.start(source, viewport: left, intent: .region)
@@ -376,7 +380,9 @@ enum SourceFocusChecks {
                     "Closing one region must not dismiss its sibling's preview.")
         b.close()
         try require(!model.preview.isPresented && model.sessions.isEmpty, "Closing the preview owner must dismiss its preview.")
+        NativeFocusDiagnostics.begin("quick_region")
         try await checkQuickRegionTransition(source: source, model: model)
+        NativeFocusDiagnostics.begin("picker_capture")
         try await checkPickerCapture(source: source, model: model)
     }
 
@@ -474,6 +480,9 @@ enum SourceFocusChecks {
     @MainActor private static func postQuickCaptureClicks(at point: CGPoint, target: CGWindowID) async throws {
         let input = CGEventSource(stateID: .privateState)!
         let location = NSPoint(x: point.x, y: NSScreen.screens[0].frame.maxY - point.y)
+        // Settle the cursor before the first click arms the movement-sensitive gate.
+        try require(CGWarpMouseCursorPosition(point) == .success, "Could not move the pointer to the click target.")
+        try await Task.sleep(for: .milliseconds(60))
         for count: Int64 in [1, 2] {
             let hit = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
             try require(CGWindowID(exactly: hit) == target, "Click \(count) at \(point) would hit \(hit), expected \(target).")
@@ -482,8 +491,8 @@ enum SourceFocusChecks {
                 event.flags = [.maskCommand, .maskShift]
                 event.setIntegerValueField(.mouseEventClickState, value: count)
                 event.post(tap: .cgSessionEventTap)
-                try await Task.sleep(for: .milliseconds(15))
-                NativeFocusDiagnostics.event("click_posted", details: ["count": count, "type": type.rawValue])
+                NativeFocusDiagnostics.event("click_posted", details: ["target": target, "count": count, "type": type.rawValue])
+                try await Task.sleep(for: .milliseconds(30))
             }
         }
     }
@@ -536,8 +545,11 @@ enum SourceFocusChecks {
     @MainActor private static func checkQuickRegionTransition(source: SCWindow, model: ApplicationModel) async throws {
         NativeFocusDiagnostics.step("focus_quick_region_source")
         try await model.catalog.focus(source)
-        try require(model.hotkeysActive, "Quick capture must receive the configured modifier double-click.")
         model.settings.value.quickCaptureModifiers = [.command, .shift]
+        try require(model.hotkeysActive && model.hotkeys.isActive, "The quick capture event tap must be enabled.")
+        try require(model.hotkeys.quickRegionCapture && !model.hotkeys.recording
+                    && model.hotkeys.quickCaptureModifiers == [.command, .shift],
+                    "The event tap must use the configured quick capture modifiers.")
         let top = NSScreen.screens[0].frame.maxY
         let originalPointer = CGEvent(source: nil)!.location
         defer { CGWarpMouseCursorPosition(originalPointer) }
@@ -734,7 +746,7 @@ enum SourceFocusChecks {
         session.onFocus = { window in
             requests += 1
             NativeFocusDiagnostics.event("focus_callback_started", details: ["request": requests, "windowID": window.windowID])
-            try await catalog.focus(window)
+            try await NativeFocusDiagnostics.focus(window, using: catalog)
             confirmations += 1
             NativeFocusDiagnostics.event("focus_callback_confirmed", details: ["confirmation": confirmations, "windowID": window.windowID])
         }

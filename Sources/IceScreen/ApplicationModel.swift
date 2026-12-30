@@ -245,9 +245,14 @@ final class ApplicationModel: ObservableObject {
 
     private func quickCapture(at point: CGPoint, windowID: CGWindowID) {
         submitCapture { [self] generation in
-            guard let source = try await catalog.windows().first(where: {
-                $0.windowID == windowID && $0.isOnScreen && $0.frame.contains(point)
-            }), acceptsCapture(generation) else { return }
+            let source = try await catalog.windows().first { $0.windowID == windowID }
+            #if SOURCE_FOCUS_DIAGNOSTICS
+            NativeFocusDiagnostics.event("quick_capture_lookup", details: [
+                "windowID": windowID, "found": source != nil, "onScreen": source?.isOnScreen == true,
+                "containsPoint": source?.frame.contains(point) == true, "current": acceptsCapture(generation)
+            ])
+            #endif
+            guard let source, source.isOnScreen, source.frame.contains(point), acceptsCapture(generation) else { return }
             let viewport = settings.value.smartRegionCapture
                 ? try await SmartRegionCapture.detect(source: source, at: point)
                 : SmartCapture.select(at: SmartCapture.normalized(point, in: source.frame), candidates: [])

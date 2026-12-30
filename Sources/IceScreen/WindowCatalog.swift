@@ -178,16 +178,15 @@ final class WindowCatalog {
                         try set(root, kAXHiddenAttribute, kCFBooleanFalse, operation: L10n.text("显示来源应用", "Show source app"))
                     }
                     if progress.requiresApplicationActivation(for: observation) {
-                        // Activating all windows first can give keyboard focus to a sibling
-                        // on the current desktop while switching to the retained window's Space.
-                        let targetSpaceFirst = !requestedExactSpace && !observation.onVisibleSpace
-                            && !observation.hidden && reference.retainedElement != nil
-                        if targetSpaceFirst {
+                        // Let WindowServer switch Spaces before AppKit can select a
+                        // different main window on the desktop we are leaving.
+                        if !requestedExactSpace && !observation.onVisibleSpace
+                            && !observation.hidden && reference.retainedElement != nil {
                             requestedExactSpace = true
                             try WindowActivation.bringForward(processID: pid, windowID: windowID)
+                            throw SourceFocusPending(operation: L10n.text("等待切换到来源窗口所在桌面", "Wait for the source window’s Space"))
                         }
-                        // Keep application activation for missing AX windows and stalled Space changes.
-                        let accepted = app.activate(options: targetSpaceFirst ? [] : [.activateAllWindows])
+                        let accepted = app.activate(options: [.activateAllWindows])
                         Self.focusLog.debug("Application activation: accepted=\(accepted), PID=\(pid), window=\(windowID), visibleSpace=\(observation.onVisibleSpace), hidden=\(observation.hidden)")
                     }
                 }

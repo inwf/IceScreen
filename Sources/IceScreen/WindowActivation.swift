@@ -87,15 +87,13 @@ final class WindowActivation {
         let result = connection.setFrontProcess(&process, windowID, 0x200)
         guard result == noErr else { throw RequestError.message(L10n.text("系统无法置前来源窗口（\(result)）。", "The system could not bring the source window forward (\(result)).")) }
 
-        // WindowServer 的窗口焦点事件，窗口 ID 使用网络字节序。
-        var record = [UInt8](repeating: 0, count: 0xf8)
-        record[4] = 0xf8
-        record[8] = 1
-        record[0x3a] = 0x10
-        var identifier = windowID.bigEndian
-        withUnsafeBytes(of: &identifier) { record.replaceSubrange(0x3c..<0x40, with: $0) }
-        let posted = record.withUnsafeBytes { connection.postFocusEvent(&process, $0.baseAddress!) }
-        guard posted == noErr else { throw RequestError.message(L10n.text("系统无法交付来源窗口焦点（\(posted)）。", "The system could not focus the source window (\(posted)).")) }
+        let held = CGEventSource.buttonState(.combinedSessionState, button: .left)
+        try FocusEventRecord.sendPair(windowID: windowID, leftButtonHeld: held) { record in
+            let status = connection.postFocusEvent(&process, record.baseAddress!)
+            guard status == noErr else {
+                throw RequestError.message(L10n.text("系统无法交付来源窗口焦点（\(status)）。", "The system could not focus the source window (\(status))."))
+            }
+        }
     }
 
     static func spaceIDs(for windowID: CGWindowID) throws -> [UInt64] {

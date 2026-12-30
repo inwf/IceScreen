@@ -60,9 +60,15 @@ final class HotkeyMonitor {
         }
     }
 
+    var isActive: Bool {
+        guard let tap, CFMachPortIsValid(tap) else { return false }
+        return CGEvent.tapIsEnabled(tap: tap)
+    }
+
     @discardableResult
     func start() -> Bool {
-        if tap != nil { return true }
+        if isActive { return true }
+        if tap != nil { stop() }
         var mask = [CGEventType.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp,
                     .leftMouseDragged]
             .reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
@@ -113,6 +119,7 @@ final class HotkeyMonitor {
         self.source = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        guard isActive else { stop(); return false }
         return true
     }
 
@@ -219,6 +226,15 @@ final class HotkeyMonitor {
         let decision = clicks.handle(input, event: event.copy()!, at: ProcessInfo.processInfo.systemUptime,
                                      position: event.location, eligible: eligible,
                                      clickCount: Int(event.getIntegerValueField(.mouseEventClickState)))
+        #if SOURCE_FOCUS_DIAGNOSTICS
+        if type == .leftMouseDown || type == .leftMouseUp || !decision.replay.isEmpty {
+            NativeFocusDiagnostics.event("quick_capture_input", details: [
+                "type": type.rawValue, "modifiers": held.display, "eligible": eligible,
+                "count": event.getIntegerValueField(.mouseEventClickState), "hit": hit ?? 0,
+                "consumed": decision.consume, "capture": decision.capture, "replayed": decision.replay.count
+            ])
+        }
+        #endif
         replay(decision.replay, proxy: proxy)
         if clicks.deadline != previousDeadline { updateClickTimer() }
         if decision.capture, let hit {

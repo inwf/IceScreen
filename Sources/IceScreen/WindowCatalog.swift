@@ -8,6 +8,7 @@ import IceCore
 @MainActor
 final class WindowCatalog {
     private static let focusLog = Logger(subsystem: "org.icescreen.app", category: "SourceFocus")
+    let targets = CaptureTargetHistory()
     private var refreshTask: Task<[SCWindow], Error>?
     private var focusGeneration = 0
 
@@ -18,8 +19,10 @@ final class WindowCatalog {
         let pending = refreshTask ?? Task {
             defer { refreshTask = nil }
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            let pickerPID = targets.pickerPID
             return content.windows.filter { window in
                 guard window.windowLayer == 0, let owner = window.owningApplication,
+                      owner.processID != pickerPID,
                       !ApplicationIdentity.isIceScreen(processID: owner.processID, bundleID: owner.bundleIdentifier) else { return false }
                 let frame = window.frame
                 return frame.width >= 48 && frame.height >= 48
@@ -100,7 +103,7 @@ final class WindowCatalog {
 
     // Check the actual mouse target before the event tap withholds a click.
     // NSApp.windows alone cannot identify windows owned by the picker process.
-    static func quickCaptureWindow(at point: CGPoint) -> CGWindowID? {
+    func quickCaptureWindow(at point: CGPoint) -> CGWindowID? {
         guard let screen = NSScreen.screens.first else { return nil }
         let location = NSPoint(x: point.x, y: screen.frame.maxY - point.y)
         let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
@@ -108,7 +111,7 @@ final class WindowCatalog {
               let records = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
               let hit = records.first, hit[kCGWindowNumber as String] as? CGWindowID == id,
               hit[kCGWindowLayer as String] as? Int == 0,
-              let pid = hit[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+              let pid = hit[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(), pid != targets.pickerPID,
               ApplicationIdentity.externalPID(NSRunningApplication(processIdentifier: pid)) != nil else { return nil }
         return id
     }

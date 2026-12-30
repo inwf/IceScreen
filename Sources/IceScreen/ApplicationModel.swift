@@ -29,7 +29,6 @@ final class ApplicationModel: ObservableObject {
     private var mouseLocal: Any?
     private var observers: [NSObjectProtocol] = []
     private var settingsSubscription: AnyCancellable?
-    private var lastExternalPID: pid_t?
     private var captureGeneration = 0
     private var captureTasks: [UUID: Task<Void, Never>] = [:]
     private var selectionTask: Task<Void, Never>?
@@ -37,9 +36,9 @@ final class ApplicationModel: ObservableObject {
 
     init(settings store: SettingsStore? = nil) {
         self.settings = store ?? SettingsStore()
-        lastExternalPID = ApplicationIdentity.externalPID(NSWorkspace.shared.frontmostApplication)
+        rememberFrontmostApp()
         hotkeys.apply(settings.value)
-        hotkeys.quickCaptureWindow = WindowCatalog.quickCaptureWindow(at:)
+        hotkeys.quickCaptureWindow = catalog.quickCaptureWindow(at:)
         hotkeys.onCapture = { [weak self] region in
             guard let self else { return }
             if region && self.isSelectingRegion {
@@ -96,8 +95,15 @@ final class ApplicationModel: ObservableObject {
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] notice in
             MainActor.assumeIsolated {
                 guard let self, let app = notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                if let pid = ApplicationIdentity.externalPID(app) { self.lastExternalPID = pid }
-                else if app.processIdentifier == getpid() { self.checkPermissions() }
+                let frontmost = NSWorkspace.shared.frontmostApplication
+                self.catalog.targets.remember(ApplicationIdentity.externalPID(app), frontmostPID: frontmost?.processIdentifier)
+                #if SOURCE_FOCUS_DIAGNOSTICS
+                NativeFocusDiagnostics.event("capture_target_activation", details: [
+                    "activated": app.processIdentifier, "frontmost": frontmost?.processIdentifier ?? 0,
+                    "picker": self.catalog.targets.pickerPID ?? 0, "saved": self.catalog.targets.lastExternalPID ?? 0
+                ])
+                #endif
+                if app.processIdentifier == getpid() { self.checkPermissions() }
                 if !self.sessions.isEmpty {
                     self.scheduleStageRefresh()
                     self.updateFocusMonitoring(app.processIdentifier, refresh: true)
@@ -117,6 +123,7 @@ final class ApplicationModel: ObservableObject {
         observers.append(center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] notice in
             MainActor.assumeIsolated {
                 guard let self, let app = notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                self.catalog.targets.didTerminate(app.processIdentifier)
                 self.sessions.filter { $0.source.owningApplication?.processID == app.processIdentifier }.forEach { $0.close() }
             }
         })
@@ -239,8 +246,13 @@ final class ApplicationModel: ObservableObject {
         receive(request, toggleExisting: true)
     }
 
+    func rememberFrontmostApp() {
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        catalog.targets.remember(ApplicationIdentity.externalPID(frontmost), frontmostPID: frontmost?.processIdentifier)
+    }
+
     func preferredPID() -> pid_t? {
-        ApplicationIdentity.externalPID(NSWorkspace.shared.frontmostApplication) ?? lastExternalPID
+        catalog.targets.preferredPID(externalPID: ApplicationIdentity.externalPID(NSWorkspace.shared.frontmostApplication))
     }
 
     private func quickCapture(at point: CGPoint, windowID: CGWindowID) {

@@ -424,6 +424,17 @@ enum SourceFocusChecks {
         withExtendedLifetime(window) { app.run() }
     }
 
+    @MainActor private static func checkPickerTarget(_ source: SCWindow, model: ApplicationModel, pickerPID: pid_t) throws {
+        let expected = source.owningApplication?.processID
+        let actual = model.preferredPID()
+        NativeFocusDiagnostics.event("picker_capture_target", details: [
+            "expected": expected ?? 0, "actual": actual ?? 0, "picker": pickerPID,
+            "frontmost": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
+            "saved": model.catalog.targets.lastExternalPID ?? 0
+        ])
+        try require(actual == expected && actual != nil, "Picker activation must preserve the external capture target.")
+    }
+
     @MainActor private static func checkPickerCapture(source: SCWindow, model: ApplicationModel) async throws {
         let controller = SettingsWindowController(model: model)
         controller.state.selection = .appearance
@@ -445,7 +456,11 @@ enum SourceFocusChecks {
             unsetenv("ICESCREEN_TEST_PICKER_RESULT")
             guard let pid = images.picker.processIdentifier else { throw RequestError.message("Picker did not start.") }
             try await wait("activate_picker_\(action)") { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
-            try require(model.preferredPID() == source.owningApplication?.processID, "The active picker must not become the capture target.")
+            try require(model.catalog.targets.pickerPID == pid, "The catalog must recognize the running picker.")
+            try checkPickerTarget(source, model: model, pickerPID: pid)
+            let windows = try await model.catalog.windows()
+            try require(!windows.contains { $0.owningApplication?.processID == pid },
+                        "The active picker must not appear in the capture catalog.")
             if !select {
                 try await checkPickerClicks(source: source, model: model, settings: controller.window!,
                                             pickerPID: pid, marker: result.appendingPathExtension("clicked"))
@@ -457,6 +472,8 @@ enum SourceFocusChecks {
                 return images.picker.processIdentifier == nil && !images.isLoading && NSApp.isActive
                     && NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
             }
+            try require(model.catalog.targets.pickerPID == nil, "Picker identity must be released after exit.")
+            try checkPickerTarget(source, model: model, pickerPID: pid)
             if select { try require(images.image?.name == result.lastPathComponent, "The picker must deliver the image.") }
             try require(controller.window?.isVisible == true, "Settings must remain open.")
             model.hotkeys.onCapture?(false)
@@ -514,7 +531,7 @@ enum SourceFocusChecks {
         model.settings.value.smartRegionCapture = false
         model.settings.value.multiWindow = false
         let exposed = CGPoint(x: source.frame.maxX - 48, y: source.frame.midY)
-        try await wait("exposed_source_beside_picker") { WindowCatalog.quickCaptureWindow(at: exposed) == source.windowID }
+        try await wait("exposed_source_beside_picker") { model.catalog.quickCaptureWindow(at: exposed) == source.windowID }
         try await postQuickCaptureClicks(at: exposed, target: source.windowID)
         try await wait("quick_capture_beside_picker") {
             if let error = model.error ?? model.sessions.first?.failure { throw RequestError.message(error) }
@@ -561,7 +578,7 @@ enum SourceFocusChecks {
                               CGPoint(x: frame.maxX, y: frame.minY), CGPoint(x: frame.minX, y: frame.minY)]
             var exposed: CGPoint?
             try await wait("exposed_quick_region_source") {
-                exposed = candidates.first { WindowCatalog.quickCaptureWindow(at: $0) == source.windowID }
+                exposed = candidates.first { model.catalog.quickCaptureWindow(at: $0) == source.windowID }
                 guard exposed != nil else {
                     let hits = candidates.map { point -> String in
                         let location = NSPoint(x: point.x, y: top - point.y)

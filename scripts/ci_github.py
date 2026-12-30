@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select the commit and an unexpired artifact from a successful main build."""
+"""Select and check the build commit, reusing a verified main artifact when available."""
 
 from datetime import datetime, timedelta, timezone
 import json
@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from urllib.parse import quote
 
 
@@ -67,6 +68,39 @@ def reusable_run(repository: str, sha: str) -> str:
     return ""
 
 
+def check_repository(root: Path, tag: str) -> None:
+    checker = "scripts/repository_checks.py"
+    tests = "scripts/test-repository-checks.py"
+    if tag and not (root / checker).exists() and not (root / tests).exists():
+        print(f"{tag} predates repository checks. Checking its release notes.", flush=True)
+    else:
+        subprocess.run([sys.executable, checker, "--ci"], cwd=root, check=True)
+        subprocess.run([sys.executable, tests], cwd=root, check=True)
+    if tag:
+        subprocess.run([sys.executable, "scripts/release-notes.py", "--tag", tag],
+                       cwd=root, stdout=subprocess.DEVNULL, check=True)
+
+
+def check_selected_commit(sha: str, tag: str) -> None:
+    print(f"Checking repository at {sha}.", flush=True)
+    if subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == sha:
+        check_repository(Path.cwd(), tag)
+        return
+    if not tag:
+        raise ValueError("The checkout does not match the workflow commit.")
+
+    # A manual dispatch can select a tag outside the shallow workflow checkout.
+    if subprocess.run(["git", "cat-file", "-e", sha]).returncode:
+        subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", sha], check=True)
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / "target"
+        subprocess.run(["git", "worktree", "add", "--detach", target, sha], check=True)
+        try:
+            check_repository(target, tag)
+        finally:
+            subprocess.run(["git", "worktree", "remove", target], check=True)
+
+
 def prepare() -> None:
     repository = os.environ["GITHUB_REPOSITORY"]
     tag = os.environ.get("RELEASE_TAG", "").strip()
@@ -84,6 +118,7 @@ def prepare() -> None:
             ).stdout.strip()
         run_id = ""
 
+    check_selected_commit(sha, tag)
     output = Path(os.environ["GITHUB_OUTPUT"])
     with output.open("a", encoding="utf-8") as stream:
         stream.write(f"sha={sha}\nrun_id={run_id}\n")

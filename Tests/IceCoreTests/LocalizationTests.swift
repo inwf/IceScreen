@@ -41,6 +41,22 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(L10n.text("中文", "English", language: .english), "English")
     }
 
+    func testExplicitLanguageDoesNotChangeSubsequentLookupsOrPersistedIdentifiers() throws {
+        let previous = L10n.language
+        defer { L10n.language = previous }
+        let content = "100% %@\n文件 👩🏽‍💻 / e\u{301}"
+        for (current, override, identifier) in [(AppLanguage.english, AppLanguage.chinese, "en"),
+                                                (.chinese, .english, "zh-Hans")] {
+            L10n.language = current
+            XCTAssertEqual(try JSONEncoder().encode(current), Data("\"\(identifier)\"".utf8))
+            let zh = "来源：\(content)"
+            let en = "Source: \(content)"
+            XCTAssertEqual(L10n.text(zh, en, language: override), override == .english ? en : zh)
+            XCTAssertEqual(L10n.language, current)
+            XCTAssertEqual(Array(L10n.text(zh, en).utf8), Array((current == .english ? en : zh).utf8))
+        }
+    }
+
     func testLegacyMediaMessagesStillDecode() throws {
         let response = try JSONDecoder().decode(MediaResponse.self, from: Data(#"{"error":"system error"}"#.utf8))
         XCTAssertNil(response.errorCode)

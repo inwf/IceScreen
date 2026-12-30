@@ -52,7 +52,7 @@ Retina TIFF 生成到 `.build/dmg-background.tiff`，无需提交。检查会验
 
 修改用户可见的行为时，同步更新 `README.md` 和 `README.zh-CN.md`；修改开发流程时，同步更新本文件和 `CONTRIBUTING.md`。
 
-开发中的变更记在 `CHANGELOG.md` 的 `Unreleased` 下。每个版本先写完整英文，用 `---` 分隔后写完整简体中文。两部分使用对应的分类和相同的条目顺序，只列有内容的分类，如 `### Added` 对应 `### 新增`、`### Fixed` 对应 `### 修复`。发版前可运行 `python3 scripts/release-notes.py --tag vX.Y.Z` 预览指定版本的 Release 正文。
+开发中的变更记在 `Unreleased` 下。提交前运行 `python3 scripts/repository_checks.py --base HEAD`，检查器自身的测试用 `python3 scripts/test-repository-checks.py`。请人工核对译文含义和顺序。可运行 `python3 scripts/release-notes.py --tag vX.Y.Z` 预览发布说明。
 
 ## 排查 Actions
 
@@ -64,7 +64,7 @@ Retina TIFF 生成到 `.build/dmg-background.tiff`，无需提交。检查会验
 - Pull Request 只执行同样的检查，不发布版本。
 - 推送 `vX.Y.Z` 标签后，工作流查找同一提交上成功且未过期的 `main` 构建产物；找到后直接复用，找不到则重新测试和构建。检查通过后创建 GitHub Release，上传通用 DMG、ZIP 和 `SHA256SUMS`。
 - Release 正文取自 `CHANGELOG.md` 中与标签对应的版本。标签必须与 `Info.plist` 中的 `CFBundleShortVersionString` 一致。
-- 在 Actions 页面手动运行时填写已有的 `vX.Y.Z` 标签，按相同规则复用或重新构建产物并更新该 Release；留空则只执行检查。
+- 在 Actions 页面手动运行时填写已有的 `vX.Y.Z` 标签，检查、构建和发布都使用该标签对应的提交，复用产物时也会检查该提交。早于仓库检查器的历史标签使用当时的发布说明脚本。标签留空则只执行检查。
 
 发布新版本时，先更新 `Sources/IceScreen/Resources/Info.plist` 和 `CHANGELOG.md`，推送到 `main` 并确认检查通过，再创建并推送对应标签：
 

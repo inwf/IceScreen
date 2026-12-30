@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.19 — 2026-12-30
+
 ### Changed
 
 - **Choose image…** opens the system file picker in a separate window. A temporary process handles file selection and exits when you finish, cancel, leave Appearance, or close Settings.
@@ -9,6 +11,10 @@
 ### Fixed
 
 - Quick region capture no longer intercepts double-clicks in the image picker or captures a window behind it.
+
+### Build and release
+
+- CI checks localization, paired documentation edits, and bilingual release notes before starting the macOS build. Manual releases check the selected tag even when reusing an existing build.
 
 ---
 
@@ -19,6 +25,10 @@
 ### 修复
 
 - 快速局部捕获不再拦截图片选择器内的双击，也不会误捕获被选择器遮挡的窗口。
+
+### 构建与发布
+
+- CI 在 macOS 构建前检查本地化、双语文档同步和双语发布说明。手动发布时，即使复用已有构建产物，也会检查所选标签对应的提交。
 
 ## 1.2.18 — 2026-12-28
 

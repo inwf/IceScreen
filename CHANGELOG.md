@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.20 — 2026-12-30
+
 ### Changed
 
 - Quick region capture runs Accessibility queries and image analysis off the main thread. Starting a new capture in single-panel mode cancels the previous request.

@@ -109,20 +109,19 @@ final class WindowCatalog: ObservableObject {
         return best
     }
 
-    func window(at point: CGPoint) -> SCWindow? {
-        var underPointer: [CGWindowID: SCWindow] = [:]
-        for window in windows where window.frame.contains(point) {
-            underPointer[window.windowID] = window
-        }
-        guard !underPointer.isEmpty else { return nil }
-        let order = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] ?? []
-        for entry in order {
-            guard let id = entry[kCGWindowNumber as String] as? UInt32,
-                  let window = underPointer[id] else { continue }
-            return window
-        }
-        return nil
+    // Check the actual mouse target before the event tap withholds a click.
+    // NSApp.windows alone cannot identify windows owned by the picker process.
+    static func quickCaptureWindow(at point: CGPoint) -> CGWindowID? {
+        guard let screen = NSScreen.screens.first else { return nil }
+        let location = NSPoint(x: point.x, y: screen.frame.maxY - point.y)
+        let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
+        guard let id = CGWindowID(exactly: number), id != kCGNullWindowID,
+              let records = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              let hit = records.first, hit[kCGWindowNumber as String] as? CGWindowID == id,
+              hit[kCGWindowLayer as String] as? Int == 0,
+              let pid = hit[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+              ApplicationIdentity.externalPID(NSRunningApplication(processIdentifier: pid)) != nil else { return nil }
+        return id
     }
 
     func focus(_ source: SCWindow, retainedTarget: SourceWindowTarget? = nil) async throws {

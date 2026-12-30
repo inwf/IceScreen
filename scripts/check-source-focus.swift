@@ -379,6 +379,9 @@ enum SourceFocusChecks {
         try await checkPickerCapture(source: source, model: model)
     }
 
+    // Cover only the left part of the external fixture's second window.
+    private static let pickerFrame = NSRect(x: 320, y: 210, width: 180, height: 140)
+
     // Give the actual picker subprocess an AppKit window and wait for the
     // parent to observe activation before simulating Open or Cancel.
     @MainActor private static func runPickerFixture(_ app: NSApplication) {
@@ -386,8 +389,19 @@ enum SourceFocusChecks {
         let result = URL(fileURLWithPath: path)
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
-        let window = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 300, height: 180),
+        let window = NSWindow(contentRect: pickerFrame,
                               styleMask: [.titled], backing: .buffered, defer: false)
+        var clicks: [NSEvent.EventType] = []
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
+            if event.window === window && event.modifierFlags.contains([.command, .shift]) {
+                clicks.append(event.type)
+                if clicks == [.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp] {
+                    try! Data().write(to: result.appendingPathExtension("clicked"), options: .atomic)
+                }
+            }
+            return event
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
         window.makeKeyAndOrderFront(nil)
         app.activate(ignoringOtherApps: true)
         Task { @MainActor in
@@ -425,6 +439,10 @@ enum SourceFocusChecks {
             guard let pid = images.picker.processIdentifier else { throw RequestError.message("Picker did not start.") }
             try await wait("activate_picker_\(action)") { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
             try require(model.preferredPID() == source.owningApplication?.processID, "The active picker must not become the capture target.")
+            if !select {
+                try await checkPickerClicks(source: source, model: model, settings: controller.window!,
+                                            pickerPID: pid, marker: result.appendingPathExtension("clicked"))
+            }
             let data = select ? sample.tiffRepresentation! : Data()
             try data.write(to: result, options: .atomic)
             try await wait("return_from_picker_\(action)") {
@@ -452,6 +470,61 @@ enum SourceFocusChecks {
         model.hotkeys.onCapture?(true)
     }
 
+    @MainActor private static func postQuickCaptureClicks(at point: CGPoint) async throws {
+        let input = CGEventSource(stateID: .privateState)!
+        for count: Int64 in [1, 2] {
+            for type: CGEventType in [.leftMouseDown, .leftMouseUp] {
+                let event = CGEvent(mouseEventSource: input, mouseType: type, mouseCursorPosition: point, mouseButton: .left)!
+                event.flags = [.maskCommand, .maskShift]
+                event.setIntegerValueField(.mouseEventClickState, value: count)
+                event.post(tap: .cgSessionEventTap)
+                try await Task.sleep(for: .milliseconds(15))
+                NativeFocusDiagnostics.event("click_posted", details: ["count": count, "type": type.rawValue])
+            }
+        }
+    }
+
+    @MainActor private static func checkPickerClicks(source: SCWindow, model: ApplicationModel, settings: NSWindow,
+                                                     pickerPID: pid_t, marker: URL) async throws {
+        let originalPointer = CGEvent(source: nil)!.location
+        let previous = model.settings.value
+        let level = settings.level
+        defer {
+            try? FileManager.default.removeItem(at: marker)
+            CGWarpMouseCursorPosition(originalPointer)
+            model.closeAll()
+            model.settings.value = previous
+            settings.level = level
+        }
+        settings.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+        model.settings.value.quickCaptureModifiers = [.command, .shift]
+        model.settings.value.smartRegionCapture = false
+        model.settings.value.multiWindow = false
+        let exposed = CGPoint(x: source.frame.maxX - 48, y: source.frame.midY)
+        try await wait("exposed_source_beside_picker") { WindowCatalog.quickCaptureWindow(at: exposed) == source.windowID }
+        try await postQuickCaptureClicks(at: exposed)
+        try await wait("quick_capture_beside_picker") {
+            if let error = model.error ?? model.sessions.first?.failure { throw RequestError.message(error) }
+            return model.sessions.first?.hasCapturedFrame == true && model.sessions.first?.panel.isVisible == true
+        }
+        let session = model.sessions[0]
+        try require(session.source.windowID == source.windowID, "Quick capture must target the exposed source.")
+        let viewport = session.viewport
+        session.panel.setFrame(NSRect(x: 32, y: 64, width: 160, height: 120), display: true)
+        let location = NSPoint(x: pickerFrame.midX, y: pickerFrame.midY)
+        let covered = CGPoint(x: location.x, y: NSScreen.screens[0].frame.maxY - location.y)
+        try require(source.frame.contains(covered), "The picker must overlap the source.")
+        try await wait("picker_above_source") {
+            let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
+            guard let id = CGWindowID(exactly: number), id != 0 else { return false }
+            return SourceGeometrySnapshot.entry(for: id)?[kCGWindowOwnerPID as String] as? pid_t == pickerPID
+        }
+        try await postQuickCaptureClicks(at: covered)
+        try await wait("double_click_delivered_to_picker") { FileManager.default.fileExists(atPath: marker.path) }
+        try require(model.sessions.count == 1 && model.sessions.first === session && session.viewport == viewport,
+                    "A double-click in the picker must not create, replace or recrop a panel.")
+    }
+
     @MainActor private static func checkQuickRegionTransition(source: SCWindow, model: ApplicationModel) async throws {
         NativeFocusDiagnostics.step("focus_quick_region_source")
         try await model.catalog.focus(source)
@@ -459,7 +532,6 @@ enum SourceFocusChecks {
         model.settings.value.quickCaptureModifiers = [.command, .shift]
         let point = CGPoint(x: source.frame.midX, y: source.frame.midY)
         let top = NSScreen.screens[0].frame.maxY
-        let input = CGEventSource(stateID: .privateState)!
         let originalPointer = CGEvent(source: nil)!.location
         defer { CGWarpMouseCursorPosition(originalPointer) }
         for smart in [false, true] {
@@ -477,16 +549,7 @@ enum SourceFocusChecks {
                 }
             }
             defer { observation.cancel() }
-            for count: Int64 in [1, 2] {
-                for type: CGEventType in [.leftMouseDown, .leftMouseUp] {
-                    let event = CGEvent(mouseEventSource: input, mouseType: type, mouseCursorPosition: point, mouseButton: .left)!
-                    event.flags = [.maskCommand, .maskShift]
-                    event.setIntegerValueField(.mouseEventClickState, value: count)
-                    event.post(tap: .cgSessionEventTap)
-                    try await Task.sleep(for: .milliseconds(15))
-                    NativeFocusDiagnostics.event("click_posted", details: ["count": count, "type": type.rawValue])
-                }
-            }
+            try await postQuickCaptureClicks(at: point)
             try await wait("quick_region_\(smart ? "smart" : "fixed")") {
                 if let error = model.error { throw RequestError.message(error) }
                 return model.sessions.count == 1

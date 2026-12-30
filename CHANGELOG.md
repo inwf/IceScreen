@@ -6,11 +6,19 @@
 
 - **Choose image…** opens the system file picker in a separate window. A temporary process handles file selection and exits when you finish, cancel, leave Appearance, or close Settings.
 
+### Fixed
+
+- Quick region capture no longer intercepts double-clicks in the image picker or captures a window behind it.
+
 ---
 
 ### 变更
 
 - 「选择图片…」改用独立窗口打开系统文件选择器。选定图片、取消、离开「外观」或关闭设置时，负责选图的临时进程会退出。
+
+### 修复
+
+- 快速局部捕获不再拦截图片选择器内的双击，也不会误捕获被选择器遮挡的窗口。
 
 ## 1.2.18 — 2026-12-28
 

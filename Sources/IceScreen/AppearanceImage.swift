@@ -77,32 +77,54 @@ final class AppearanceImageStore: ObservableObject {
     @Published private(set) var isLoading = false
     @Published var error: String?
     @Published private(set) var hasSelection = false
+    enum Source: Sendable {
+        case dropped(URL)
+        case picked(Data)
+
+        func resolve() throws -> URL {
+            switch self {
+            case .dropped(let url): return url
+            case .picked(let bookmark):
+                // AppearanceImage.load balances access for just the decode.
+                var stale = false
+                guard let url = try? URL(resolvingBookmarkData: bookmark,
+                                         options: [.withoutImplicitStartAccessing, .withoutUI, .withoutMounting],
+                                         relativeTo: nil, bookmarkDataIsStale: &stale), url.isFileURL else {
+                    throw AppearanceImage.ImageError.unreadable
+                }
+                return url
+            }
+        }
+    }
+
     // ImageIO can finish an in-progress decode after cancellation. Serialize
     // requests so rapid replacements never decode several large files at once.
     private actor Decoder {
-        func decode(_ url: URL) throws -> AppearanceImage {
-            try autoreleasepool { try AppearanceImage.load(from: url) }
+        func decode(_ source: Source) throws -> AppearanceImage {
+            try Task.checkCancellation()
+            return try autoreleasepool { try AppearanceImage.load(from: source.resolve()) }
         }
     }
+    let picker = ImagePickerProcess()
     private let decoder = Decoder()
-    private var sourceURL: URL?
+    private var selectedSource: Source?
     private var task: Task<Void, Never>?
 
     func restoreIfNeeded() {
-        guard image == nil, task == nil, let sourceURL else { return }
-        load(sourceURL)
+        guard image == nil, task == nil, picker.processIdentifier == nil, let selectedSource else { return }
+        load(selectedSource)
     }
 
-    func load(_ url: URL) {
+    func load(_ source: Source) {
         cancelLoading()
         error = nil
         isLoading = true
         task = Task(priority: .userInitiated) { [weak self, decoder] in
             do {
-                let loaded = try await decoder.decode(url)
+                let loaded = try await decoder.decode(source)
                 guard !Task.isCancelled, let self else { return }
                 image = loaded
-                sourceURL = url
+                selectedSource = source
                 hasSelection = true
             } catch {
                 guard !Task.isCancelled else { return }
@@ -115,11 +137,12 @@ final class AppearanceImageStore: ObservableObject {
 
     func acceptDrop(_ urls: [URL]) -> Bool {
         guard urls.count == 1, let url = urls.first, url.isFileURL else { return false }
-        load(url)
+        load(.dropped(url))
         return true
     }
 
     func cancelLoading() {
+        picker.cancel()
         task?.cancel()
         task = nil
         isLoading = false
@@ -127,7 +150,7 @@ final class AppearanceImageStore: ObservableObject {
 
     func reset() {
         releaseDecodedImage()
-        sourceURL = nil
+        selectedSource = nil
         hasSelection = false
     }
 

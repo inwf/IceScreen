@@ -65,18 +65,13 @@ final class ApplicationModel: ObservableObject {
 
     init(settings store: SettingsStore? = nil) {
         self.settings = store ?? SettingsStore()
-        lastExternalPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        lastExternalPID = ApplicationIdentity.externalPID(NSWorkspace.shared.frontmostApplication)
         hotkeys.shortcut = settings.value.shortcut
         hotkeys.regionShortcut = settings.value.effectiveRegionShortcut
         hotkeys.closeAllShortcut = settings.value.closeAllShortcut
         hotkeys.quickRegionCapture = settings.value.quickRegionCapture
         hotkeys.quickCaptureModifiers = settings.value.quickCaptureModifiers
-        hotkeys.canQuickCapture = { point in
-            guard let screen = NSScreen.screens.first else { return false }
-            let location = NSPoint(x: point.x, y: screen.frame.maxY - point.y)
-            let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
-            return !NSApp.windows.contains { $0.windowNumber == number }
-        }
+        hotkeys.quickCaptureWindow = WindowCatalog.quickCaptureWindow(at:)
         hotkeys.triggerModifier = settings.value.triggerModifier
         hotkeys.onCapture = { [weak self] region in
             guard let self else { return }
@@ -86,7 +81,7 @@ final class ApplicationModel: ObservableObject {
             }
             self.captureFocused(region: region)
         }
-        hotkeys.onQuickRegion = { [weak self] point in self?.quickCapture(at: point) }
+        hotkeys.onQuickRegion = { [weak self] point, id in self?.quickCapture(at: point, windowID: id) }
         magnification.sessions = { [weak self] in self?.sessions ?? [] }
         hotkeys.onGestureReset = { [weak self] in self?.magnification.reset() }
         hotkeys.onFunctionDoubleTap = { [weak self] in
@@ -165,8 +160,8 @@ final class ApplicationModel: ObservableObject {
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] notice in
             MainActor.assumeIsolated {
                 guard let self, let app = notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                if app.processIdentifier != ProcessInfo.processInfo.processIdentifier { self.lastExternalPID = app.processIdentifier }
-                else { self.checkPermissions() }
+                if let pid = ApplicationIdentity.externalPID(app) { self.lastExternalPID = pid }
+                else if app.processIdentifier == getpid() { self.checkPermissions() }
                 if !self.sessions.isEmpty {
                     self.scheduleStageRefresh()
                     self.updateFocusMonitoring(app.processIdentifier, refresh: true)
@@ -273,13 +268,11 @@ final class ApplicationModel: ObservableObject {
         receive(request, toggleExisting: true)
     }
 
-    private func preferredPID() -> pid_t? {
-        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-           pid != ProcessInfo.processInfo.processIdentifier { return pid }
-        return lastExternalPID
+    func preferredPID() -> pid_t? {
+        ApplicationIdentity.externalPID(NSWorkspace.shared.frontmostApplication) ?? lastExternalPID
     }
 
-    func quickCapture(at point: CGPoint) {
+    private func quickCapture(at point: CGPoint, windowID: CGWindowID) {
         cancelRegionSelection()
         captureGeneration += 1
         let generation = captureGeneration
@@ -292,7 +285,10 @@ final class ApplicationModel: ObservableObject {
             await catalog.refresh()
             guard !Task.isCancelled, generation == captureGeneration || settings.value.multiWindow else { return }
             if let issue = catalog.error { error = issue; return }
-            guard let source = catalog.window(at: point) else { return }
+            // Never fall through to a different window if the hit window disappeared.
+            guard let source = catalog.windows.first(where: {
+                $0.windowID == windowID && $0.isOnScreen && $0.frame.contains(point)
+            }) else { return }
             let x = (point.x - source.frame.minX) / source.frame.width
             let y = (point.y - source.frame.minY) / source.frame.height
             do {

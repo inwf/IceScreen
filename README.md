@@ -223,6 +223,8 @@ Each panel runs one command at a time and skips new events while it runs. A comm
 
 **Settings → Appearance** has a live preview at the top. Use the built-in sample, drag an image from Finder onto the preview, or click **Choose image…**. Dragging a file skips the system file picker. **Compare original** shows the image without enhancement. When you switch images or reset the sample, the new original stays visible while enhancement runs or if it fails.
 
+**Choose image…** opens the system file picker in a separate window. Double-clicking in the picker with the quick capture modifiers held still sends both clicks to the picker. Quick capture remains available on uncovered windows. The temporary process that opens the picker exits when you select an image, cancel, switch settings pages, or close Settings. macOS manages the file picker and Quick Look services and may keep them running longer.
+
 About a second after you close Settings, IceScreen releases the window and preview images. During the same app session, reopening Appearance reloads your selected image from its original file.
 
 | Setting | Default |

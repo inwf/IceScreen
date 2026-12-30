@@ -133,6 +133,19 @@ final class QuickCaptureClickTests: XCTestCase {
         XCTAssertFalse(second.consume || second.capture)
     }
 
+    func testPickerCoveringSecondClickReleasesFirstAndPassesThroughSecond() {
+        var gate = QuickCaptureClickGate<Int>(interval: 0.5)
+        _ = gate.handle(.down, event: 1, at: 0, position: .zero, eligible: true)
+        _ = gate.handle(.up, event: 2, at: 0.05, position: .zero, eligible: true)
+        let second = gate.handle(.down, event: 3, at: 0.1, position: .zero, eligible: false, clickCount: 2)
+        XCTAssertEqual(second.replay, [1, 2])
+        XCTAssertFalse(second.consume || second.capture)
+        // Only mouse-down checks the target. The modifier is still held on mouse-up.
+        let up = gate.handle(.up, event: 4, at: 0.15, position: .zero, eligible: true, clickCount: 2)
+        XCTAssertFalse(up.consume || up.capture)
+        XCTAssertNil(gate.deadline)
+    }
+
     func testKeyboardOrModifierChangeReleasesPendingClickBeforeTheNewInput() {
         var gate = QuickCaptureClickGate<Int>(interval: 0.5)
         _ = gate.handle(.down, event: 1, at: 0, position: .zero, eligible: true)

@@ -36,6 +36,16 @@ struct SettingsControlMarker: NSViewRepresentable {
 enum PanelEventChecks {
     @MainActor static func main() {
         setbuf(stdout, nil)
+        if CommandLine.arguments.dropFirst().first == AppearanceImagePicker.argument {
+            // Use the same subprocess boundary as Settings, without requiring
+            // file panel interaction on a hosted macOS runner.
+            if let path = ProcessInfo.processInfo.environment["ICESCREEN_TEST_PICKED_IMAGE"] {
+                try! AppearanceImagePicker.sendSelection(URL(fileURLWithPath: path))
+            } else {
+                _ = FileHandle.standardInput.readDataToEndOfFile()
+            }
+            return
+        }
         let application = NSApplication.shared
         if CommandLine.arguments.dropFirst().first == "--foreground-fixture" {
             runForegroundFixture(application)
@@ -477,6 +487,28 @@ enum PanelEventChecks {
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         precondition(controller.window === originalWindow && controller.window!.isVisible,
                      "Reopening must cancel cleanup and reuse the settings window.")
+        let images = controller.state.images
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("预览 \(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let sample = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 80, pixelsHigh: 60, bitsPerSample: 8,
+                                      samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        memset(sample.bitmapData!, 255, sample.bytesPerRow * sample.pixelsHigh)
+        try! sample.representation(using: .png, properties: [:])!.write(to: file)
+        setenv("ICESCREEN_TEST_PICKED_IMAGE", file.path, 1)
+        controller.chooseImage()
+        unsetenv("ICESCREEN_TEST_PICKED_IMAGE")
+        wait("The picker must exit before Settings shows the selected image.") {
+            images.picker.processIdentifier == nil && images.image?.name == file.lastPathComponent
+        }
+        controller.chooseImage()
+        let pickerPID = images.picker.processIdentifier!
+        precondition(controller.window?.attachedSheet == nil && pickerPID != getpid())
+        controller.state.selection = .general
+        wait("Leaving Appearance must stop the picker.") { kill(pickerPID, 0) == -1 && errno == ESRCH }
+        controller.state.selection = .appearance
+        controller.chooseImage()
+        let closingPID = images.picker.processIdentifier!
         autoreleasepool {
             let window = controller.window!
             let screen = window.screen!
@@ -494,12 +526,18 @@ enum PanelEventChecks {
         wait("Closed settings must release their window, hosting controller, and preview.") {
             controller.window == nil && originalWindow == nil && originalHost == nil && originalPreview == nil
         }
+        wait("Closing Settings must stop the picker.") { kill(closingPID, 0) == -1 && errno == ESRCH }
+        precondition(images.image == nil && images.hasSelection && images.picker.processIdentifier == nil)
         precondition(model.hotkeys === monitor && model.hotkeysActive == hotkeysActive,
                      "Releasing settings must preserve the shortcut monitor.")
         precondition(model.hotkeys.shortcut == expectedPreferences.shortcut && !model.hotkeys.recording)
         precondition(SettingsStore(defaults: defaults).value == expectedPreferences,
                      "Releasing settings must preserve every saved preference.")
         controller.show()
+        wait("Reopening must reload the selected image without reopening the picker.") {
+            images.image?.name == file.lastPathComponent && images.picker.processIdentifier == nil
+        }
+        images.reset()
         wait("Rebuilt settings must construct the appearance preview.") { preview(in: controller.window?.contentView) != nil }
         controller.window!.contentView?.layoutSubtreeIfNeeded()
         processWindowEvents(for: 0.1)
@@ -958,11 +996,15 @@ enum PanelEventChecks {
             precondition(!images.acceptDrop([]) && !images.acceptDrop([png, rotated]))
             precondition(!images.acceptDrop([URL(string: "https://example.org/image.png")!]))
             precondition(!images.isLoading && !images.hasSelection)
-            images.load(invalid)
+            images.load(.dropped(invalid))
             precondition(images.acceptDrop([png]))
             wait("The imported preview must finish decoding.") { !images.isLoading }
             precondition(images.error == nil && images.image?.name == png.lastPathComponent && images.hasSelection)
             let originalID = images.image!.id
+            images.load(.picked(Data("invalid bookmark".utf8)))
+            wait("An invalid file bookmark must fail without replacing the preview.") { !images.isLoading }
+            precondition(images.error != nil && images.image?.id == originalID)
+
             images.releaseDecodedImage()
             precondition(images.image == nil && images.hasSelection, "Cache cleanup must preserve the selected file reference.")
             images.restoreIfNeeded()

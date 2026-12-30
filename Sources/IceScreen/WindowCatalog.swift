@@ -31,10 +31,9 @@ final class WindowCatalog: ObservableObject {
         defer { loading = false }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-            let ownPID = ProcessInfo.processInfo.processIdentifier
             windows = content.windows.filter { window in
                 guard window.windowLayer == 0, let owner = window.owningApplication,
-                      owner.processID != ownPID else { return false }
+                      !ApplicationIdentity.isIceScreen(processID: owner.processID, bundleID: owner.bundleIdentifier) else { return false }
                 let frame = window.frame
                 return frame.width >= 48 && frame.height >= 48
             }
@@ -49,11 +48,13 @@ final class WindowCatalog: ObservableObject {
             let rhs = b.owningApplication?.applicationName ?? ""
             return lhs == rhs ? (a.title ?? "") < (b.title ?? "") : lhs < rhs
         }
-        if request.app == nil, request.window == nil, let preferredPID {
-            let focused = windows.filter { $0.owningApplication?.processID == preferredPID }.sorted(by: ordered)
-            if focused.count == 1, focused[0].isOnScreen { return focused[0] }
-            if let match = focusedWindow(in: focused, pid: preferredPID) { return match }
-            if let visible = focused.first(where: \.isOnScreen) { return visible }
+        if request.app == nil, request.window == nil {
+            if let preferredPID {
+                let focused = windows.filter { $0.owningApplication?.processID == preferredPID }.sorted(by: ordered)
+                if focused.count == 1, focused[0].isOnScreen { return focused[0] }
+                if let match = focusedWindow(in: focused, pid: preferredPID) { return match }
+                if let visible = focused.first(where: \.isOnScreen) { return visible }
+            }
             throw RequestError.message(L10n.text("当前应用没有可捕获的窗口，请先聚焦需要捕获的窗口。", "The current app has no capturable window. Focus the window you want to capture first."))
         }
         var candidates = windows.filter {
@@ -108,20 +109,19 @@ final class WindowCatalog: ObservableObject {
         return best
     }
 
-    func window(at point: CGPoint) -> SCWindow? {
-        var underPointer: [CGWindowID: SCWindow] = [:]
-        for window in windows where window.frame.contains(point) {
-            underPointer[window.windowID] = window
-        }
-        guard !underPointer.isEmpty else { return nil }
-        let order = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] ?? []
-        for entry in order {
-            guard let id = entry[kCGWindowNumber as String] as? UInt32,
-                  let window = underPointer[id] else { continue }
-            return window
-        }
-        return nil
+    // Check the actual mouse target before the event tap withholds a click.
+    // NSApp.windows alone cannot identify windows owned by the picker process.
+    static func quickCaptureWindow(at point: CGPoint) -> CGWindowID? {
+        guard let screen = NSScreen.screens.first else { return nil }
+        let location = NSPoint(x: point.x, y: screen.frame.maxY - point.y)
+        let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
+        guard let id = CGWindowID(exactly: number), id != kCGNullWindowID,
+              let records = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              let hit = records.first, hit[kCGWindowNumber as String] as? CGWindowID == id,
+              hit[kCGWindowLayer as String] as? Int == 0,
+              let pid = hit[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+              ApplicationIdentity.externalPID(NSRunningApplication(processIdentifier: pid)) != nil else { return nil }
+        return id
     }
 
     func focus(_ source: SCWindow, retainedTarget: SourceWindowTarget? = nil) async throws {

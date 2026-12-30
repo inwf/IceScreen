@@ -35,7 +35,9 @@ enum CaptureInputChecks {
         var gestureResets = 0
         monitor.onGestureReset = { gestureResets += 1 }
         var captures = 0
-        monitor.onQuickRegion = { capturedPoint in
+        monitor.quickCaptureWindow = { _ in CGWindowID(window.windowNumber) }
+        monitor.onQuickRegion = { capturedPoint, windowID in
+            precondition(windowID == CGWindowID(window.windowNumber))
             precondition(hypot(capturedPoint.x - point.x, capturedPoint.y - point.y) < 1)
             captures += 1
         }

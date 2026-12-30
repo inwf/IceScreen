@@ -12,7 +12,7 @@ final class HotkeyMonitor {
     var quickCaptureModifiers: QuickCaptureModifiers = .function {
         didSet { if oldValue != quickCaptureModifiers { flushPendingClicks() } }
     }
-    var canQuickCapture: ((CGPoint) -> Bool)?
+    var quickCaptureWindow: ((CGPoint) -> CGWindowID?)?
     var triggerModifier: TriggerModifier = .function {
         didSet { functionGesture.reset(); taps.reset(); flushPendingClicks() }
     }
@@ -20,7 +20,7 @@ final class HotkeyMonitor {
         didSet { functionGesture.reset(); taps.reset(); flushPendingClicks(); onGestureReset?() }
     }
     var onCapture: ((Bool) -> Void)?
-    var onQuickRegion: ((CGPoint) -> Void)?
+    var onQuickRegion: ((CGPoint, CGWindowID) -> Void)?
     var onFunctionDoubleTap: (() -> Void)?
     var onCloseAll: (() -> Void)?
     var onHoverAction: ((HoverAction) -> Bool)?
@@ -205,15 +205,16 @@ final class HotkeyMonitor {
         let held = QuickCaptureModifiers(command: flags.contains(.maskCommand), option: flags.contains(.maskAlternate),
                                          control: flags.contains(.maskControl), shift: flags.contains(.maskShift), function: function)
         var eligible = !recording && quickRegionCapture && quickCaptureModifiers.matches(held)
-        if eligible && type == .leftMouseDown { eligible = canQuickCapture?(event.location) ?? true }
+        let hit = eligible && type == .leftMouseDown ? quickCaptureWindow?(event.location) : nil
+        if type == .leftMouseDown { eligible = hit != nil }
         let decision = clicks.handle(input, event: event.copy()!, at: ProcessInfo.processInfo.systemUptime,
                                      position: event.location, eligible: eligible,
                                      clickCount: Int(event.getIntegerValueField(.mouseEventClickState)))
         replay(decision.replay, proxy: proxy)
         if clicks.deadline != previousDeadline { updateClickTimer() }
-        if decision.capture {
+        if decision.capture, let hit {
             let point = event.location
-            DispatchQueue.main.async { [weak self] in self?.onQuickRegion?(point) }
+            DispatchQueue.main.async { [weak self] in self?.onQuickRegion?(point, hit) }
         }
         if type == .leftMouseDown, triggerHeld {
             functionGesture.consume()

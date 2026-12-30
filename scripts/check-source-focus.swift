@@ -470,9 +470,12 @@ enum SourceFocusChecks {
         model.hotkeys.onCapture?(true)
     }
 
-    @MainActor private static func postQuickCaptureClicks(at point: CGPoint) async throws {
+    @MainActor private static func postQuickCaptureClicks(at point: CGPoint, target: CGWindowID) async throws {
         let input = CGEventSource(stateID: .privateState)!
+        let location = NSPoint(x: point.x, y: NSScreen.screens[0].frame.maxY - point.y)
         for count: Int64 in [1, 2] {
+            let hit = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
+            try require(CGWindowID(exactly: hit) == target, "Click \(count) at \(point) would hit \(hit), expected \(target).")
             for type: CGEventType in [.leftMouseDown, .leftMouseUp] {
                 let event = CGEvent(mouseEventSource: input, mouseType: type, mouseCursorPosition: point, mouseButton: .left)!
                 event.flags = [.maskCommand, .maskShift]
@@ -502,7 +505,7 @@ enum SourceFocusChecks {
         model.settings.value.multiWindow = false
         let exposed = CGPoint(x: source.frame.maxX - 48, y: source.frame.midY)
         try await wait("exposed_source_beside_picker") { WindowCatalog.quickCaptureWindow(at: exposed) == source.windowID }
-        try await postQuickCaptureClicks(at: exposed)
+        try await postQuickCaptureClicks(at: exposed, target: source.windowID)
         try await wait("quick_capture_beside_picker") {
             if let error = model.error ?? model.sessions.first?.failure { throw RequestError.message(error) }
             return model.sessions.first?.hasCapturedFrame == true && model.sessions.first?.panel.isVisible == true
@@ -514,12 +517,16 @@ enum SourceFocusChecks {
         let location = NSPoint(x: pickerFrame.midX, y: pickerFrame.midY)
         let covered = CGPoint(x: location.x, y: NSScreen.screens[0].frame.maxY - location.y)
         try require(source.frame.contains(covered), "The picker must overlap the source.")
+        var pickerWindow: CGWindowID?
         try await wait("picker_above_source") {
             let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
-            guard let id = CGWindowID(exactly: number), id != 0 else { return false }
-            return SourceGeometrySnapshot.entry(for: id)?[kCGWindowOwnerPID as String] as? pid_t == pickerPID
+            guard let id = CGWindowID(exactly: number), id != 0,
+                  SourceGeometrySnapshot.entry(for: id)?[kCGWindowOwnerPID as String] as? pid_t == pickerPID else { return false }
+            pickerWindow = id
+            return true
         }
-        try await postQuickCaptureClicks(at: covered)
+        guard let pickerWindow else { throw RequestError.message("Missing picker window.") }
+        try await postQuickCaptureClicks(at: covered, target: pickerWindow)
         try await wait("double_click_delivered_to_picker") { FileManager.default.fileExists(atPath: marker.path) }
         try require(model.sessions.count == 1 && model.sessions.first === session && session.viewport == viewport,
                     "A double-click in the picker must not create, replace or recrop a panel.")
@@ -530,11 +537,32 @@ enum SourceFocusChecks {
         try await model.catalog.focus(source)
         try require(model.hotkeysActive, "Quick capture must receive the configured modifier double-click.")
         model.settings.value.quickCaptureModifiers = [.command, .shift]
-        let point = CGPoint(x: source.frame.midX, y: source.frame.midY)
         let top = NSScreen.screens[0].frame.maxY
         let originalPointer = CGEvent(source: nil)!.location
         defer { CGWarpMouseCursorPosition(originalPointer) }
         for smart in [false, true] {
+            // A focused window can still be partly covered by a system dialog.
+            let frame = source.frame.insetBy(dx: 48, dy: 48)
+            let candidates = [CGPoint(x: frame.midX, y: frame.midY),
+                              CGPoint(x: frame.maxX, y: frame.maxY), CGPoint(x: frame.minX, y: frame.maxY),
+                              CGPoint(x: frame.maxX, y: frame.minY), CGPoint(x: frame.minX, y: frame.minY)]
+            var exposed: CGPoint?
+            try await wait("exposed_quick_region_source") {
+                exposed = candidates.first { WindowCatalog.quickCaptureWindow(at: $0) == source.windowID }
+                guard exposed != nil else {
+                    let hits = candidates.map { point -> String in
+                        let location = NSPoint(x: point.x, y: top - point.y)
+                        let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
+                        guard let id = CGWindowID(exactly: number), id != 0,
+                              let entry = SourceGeometrySnapshot.entry(for: id) else { return "none" }
+                        let owner = entry[kCGWindowOwnerName as String] as? String ?? "unknown"
+                        return "\(id) (\(owner))"
+                    }
+                    throw SourceFocusPending(operation: "Expected window \(source.windowID), hit \(hits)")
+                }
+                return true
+            }
+            guard let point = exposed else { throw RequestError.message("Missing source click location.") }
             NativeFocusDiagnostics.step(smart ? "post_smart_region_clicks" : "post_fixed_region_clicks")
             model.settings.value.smartRegionCapture = smart
             var outline: NSWindow?
@@ -549,7 +577,7 @@ enum SourceFocusChecks {
                 }
             }
             defer { observation.cancel() }
-            try await postQuickCaptureClicks(at: point)
+            try await postQuickCaptureClicks(at: point, target: source.windowID)
             try await wait("quick_region_\(smart ? "smart" : "fixed")") {
                 if let error = model.error { throw RequestError.message(error) }
                 return model.sessions.count == 1

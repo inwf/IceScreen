@@ -45,12 +45,10 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Check repository conventions
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            python3 scripts/repository_checks.py --base HEAD^1
-          else
-            python3 scripts/repository_checks.py
-          fi
+          python3 scripts/repository_checks.py --ci
           python3 scripts/test-repository-checks.py
       - name: Select commit and verified artifact
         id: select

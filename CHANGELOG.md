@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- When shortcut recovery or migration creates a conflict, capture takes priority and the conflicting close-all shortcut is disabled.
 - Opening the image picker now preserves the previous capture target while the picker starts and when it closes.
 - Returning to a full-screen window targets its window ID before activating the rest of the app, so a window on another desktop is less likely to take keyboard focus.
 - Rechecking permissions now reinstalls the global shortcut listener if macOS has disabled it.
@@ -26,6 +27,7 @@
 
 ### 修复
 
+- 恢复设置或迁移快捷键时若出现冲突，优先保留捕获操作，停用与之冲突的“关闭全部浮窗”快捷键。
 - 打开图片选择器时保留原来的捕获目标，避免选图或取消后快捷键指向其他应用。
 - 切回全屏窗口时先按窗口 ID 定位，减少同一应用在其他桌面的窗口抢走键盘焦点的情况。
 - 重新检查权限时，如果 macOS 已停用全局快捷键监听，IceScreen 会重新注册监听。

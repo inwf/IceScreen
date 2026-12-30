@@ -131,6 +131,16 @@ public struct Preferences: Codable, Equatable, Sendable {
 
     public init() {}
 
+    private var regionConflictsWithCapture: Bool {
+        effectiveRegionShortcut?.usesSameKeys(as: shortcut) == true
+    }
+
+    private var closeAllConflictsWithCapture: Bool {
+        guard let closeAllShortcut else { return false }
+        return shortcut.usesSameKeys(as: closeAllShortcut)
+            || effectiveRegionShortcut?.usesSameKeys(as: closeAllShortcut) == true
+    }
+
     public func shortcutConflict(_ candidate: Shortcut, for action: ShortcutAction) -> String? {
         var proposed = self
         switch action {
@@ -138,11 +148,10 @@ public struct Preferences: Codable, Equatable, Sendable {
         case .region: proposed.regionShortcut = candidate
         case .closeAll: proposed.closeAllShortcut = candidate
         }
-        if let region = proposed.effectiveRegionShortcut, proposed.shortcut.usesSameKeys(as: region) {
+        if proposed.regionConflictsWithCapture {
             return L10n.text("窗口捕获与区域捕获需要使用不同的快捷键。", "Window and region capture must use different shortcuts.")
         }
-        if let close = proposed.closeAllShortcut,
-           proposed.shortcut.usesSameKeys(as: close) || proposed.effectiveRegionShortcut?.usesSameKeys(as: close) == true {
+        if proposed.closeAllConflictsWithCapture {
             return L10n.text("关闭全部浮窗的快捷键与捕获快捷键冲突。", "The close-all shortcut conflicts with a capture shortcut.")
         }
         return nil
@@ -234,6 +243,9 @@ public struct Preferences: Codable, Equatable, Sendable {
     }
 
     public mutating func normalize() {
+        // Restoring the automatic region shortcut can introduce a second conflict.
+        if regionConflictsWithCapture { regionShortcut = nil }
+        if closeAllConflictsWithCapture { closeAllShortcut = nil }
         if !quickCaptureModifiers.isValid { quickCaptureModifiers = QuickCaptureModifiers(trigger: triggerModifier) }
         if !Self.frameRates.contains(defaultFPS) { defaultFPS = 10 }
         appFrameRates = appFrameRates.filter { Self.frameRates.contains($0.value) }

@@ -11,17 +11,14 @@ public struct PreferenceStorage {
         var value = Preferences()
         if let data = defaults.data(forKey: key) {
             value = try JSONDecoder().decode(Preferences.self, from: data)
-            value.normalize()
         }
-        if !defaults.bool(forKey: migrated) {
-            let oldDefault = Shortcut(keyCode: 49, option: true, control: true, function: false, label: "Space")
-            if value.shortcut == oldDefault {
-                value.shortcut = Shortcut()
-                try save(value)
-            } else {
-                defaults.set(true, forKey: migrated)
-            }
-        }
+        let needsMigration = !defaults.bool(forKey: migrated)
+        let oldDefault = Shortcut(keyCode: 49, option: true, control: true, function: false, label: "Space")
+        let replaceShortcut = needsMigration && value.shortcut == oldDefault
+        if replaceShortcut { value.shortcut = Shortcut() }
+        value.normalize()
+        if replaceShortcut { try save(value) }
+        else if needsMigration { defaults.set(true, forKey: migrated) }
         return value
     }
 

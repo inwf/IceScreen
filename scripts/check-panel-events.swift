@@ -398,6 +398,10 @@ enum PanelEventChecks {
             defaults.removePersistentDomain(forName: suite)
             L10n.language = previousLanguage
         }
+        let truncated = Data("{".utf8)
+        defaults.set(truncated, forKey: "IceScreen.preferences.v1")
+        precondition(SettingsStore(defaults: defaults).value == Preferences())
+        precondition(defaults.data(forKey: "IceScreen.preferences.v1") == truncated)
         defaults.set(Data(#"{"panelOpacity":0.73,"autoHideOpacity":0.28}"#.utf8), forKey: "IceScreen.preferences.v1")
         let store = SettingsStore(defaults: defaults)
         precondition(store.value.language == .chinese && L10n.language == .chinese)
@@ -1266,8 +1270,10 @@ enum PanelEventChecks {
         }
         let output = StreamOutput()
         var events: [Bool] = []
-        output.onActivity = { events.append($0) }
-        output.setRunning(true)
+        output.onActivity = { initial, _ in events.append(initial) }
+        let first = NSObject(), second = NSObject()
+        let a = ObjectIdentifier(first), b = ObjectIdentifier(second)
+        output.setStream(a)
         let original = buffer(80)
         var format: CMVideoFormatDescription?
         precondition(CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: original,
@@ -1283,20 +1289,35 @@ enum PanelEventChecks {
         precondition(StreamOutput.completeFrame(sample!) == nil)
         frameInfo[SCStreamFrameInfo.status.rawValue] = SCFrameStatus.complete.rawValue
         precondition(StreamOutput.completeFrame(sample!) === original)
-        output.queue.sync { output.acceptFrame(original) }
+        output.queue.sync { output.acceptFrame(original, from: a) }
         output.configureIdle(true)
         output.queue.sync {}
         settle()
         precondition(events == [true], "Enabling detection on a static frame must establish a baseline immediately.")
-        RunLoop.main.run(until: Date().addingTimeInterval(1.1))
         let changed = buffer(180)
-        output.queue.sync { output.acceptFrame(changed) }
-        settle()
+        output.queue.sync { output.acceptFrame(changed, from: a) }
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
         precondition(events == [true, false], "The first change after enabling detection must be reported as a change.")
-        output.setRunning(false)
-        output.queue.sync { output.acceptFrame(original) }
+        output.setStream(nil)
+        output.queue.sync { output.acceptFrame(changed, from: a) }
+        output.setStream(b)
+        output.queue.sync { output.acceptFrame(changed, from: a) }
         settle()
-        precondition(events.count == 2, "Stopped capture must not deliver detection events.")
+        precondition(events == [true, false], "Late frames must not seed the new crop.")
+        output.queue.sync { output.acceptFrame(original, from: b) }
+        settle()
+        precondition(events == [true, false, true], "The only frame of a static crop must establish its baseline.")
+        output.queue.sync { output.acceptFrame(changed, from: a) }
+        RunLoop.main.run(until: Date().addingTimeInterval(1.1))
+        precondition(events.count == 3, "A retired stream must not trigger a change in the new crop.")
+        output.queue.sync {
+            output.acceptFrame(original, from: b)
+            output.acceptFrame(changed, from: b)
+        }
+        output.setStream(nil)
+        output.queue.sync { output.acceptFrame(original, from: b) }
+        RunLoop.main.run(until: Date().addingTimeInterval(1.1))
+        precondition(events.count == 3, "Stopped capture must not deliver detection events.")
         print("Passed native pixel-buffer baseline, change, and stopped-capture checks.")
     }
 
@@ -1323,6 +1344,14 @@ enum PanelEventChecks {
         precondition(usesMetal())
         view.enhanced = false
         precondition(!usesMetal() && view.layer?.contents as AnyObject? === surface)
+        #if PANEL_EVENT_DIAGNOSTICS
+        view.simulateMetalUnavailable = true
+        view.enhanced = true
+        precondition(!usesMetal() && view.layer?.contents as AnyObject? === surface,
+                     "Keep the original visible when enhancement is unavailable.")
+        view.simulateMetalUnavailable = false
+        view.enhanced = false
+        #endif
         view.releaseFrame()
         precondition(view.layer?.contents == nil && !usesMetal())
     }

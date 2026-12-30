@@ -108,13 +108,12 @@ enum SourceFocusChecks {
         var sibling: SCWindow?
         NativeFocusDiagnostics.step("discover_fixture_windows")
         for _ in 0..<160 {
-            await catalog.refresh()
-            if let error = catalog.error { throw RequestError.message(error) }
-            source = catalog.windows.first { $0.owningApplication?.processID == sourceApp.processIdentifier
+            let windows = try await catalog.windows()
+            source = windows.first { $0.owningApplication?.processID == sourceApp.processIdentifier
                 && $0.title == "IceScreen focus check 1" }
-            other = catalog.windows.first { $0.owningApplication?.processID == otherApp.processIdentifier
+            other = windows.first { $0.owningApplication?.processID == otherApp.processIdentifier
                 && $0.title == "IceScreen focus check 1" }
-            sibling = catalog.windows.first { $0.owningApplication?.processID == sourceApp.processIdentifier
+            sibling = windows.first { $0.owningApplication?.processID == sourceApp.processIdentifier
                 && $0.title == "IceScreen focus check 2" }
             if source != nil && other != nil && sibling != nil { break }
             try await Task.sleep(for: .milliseconds(50))
@@ -151,7 +150,7 @@ enum SourceFocusChecks {
         session.onFocus = { window in
             requests += 1
             NativeFocusDiagnostics.event("focus_callback_started", details: ["request": requests, "windowID": window.windowID])
-            try await catalog.focus(window)
+            try await NativeFocusDiagnostics.focus(window, using: catalog)
             confirmations += 1
             NativeFocusDiagnostics.event("focus_callback_confirmed", details: ["confirmation": confirmations, "windowID": window.windowID])
             print("Confirmed fixture return \(confirmations).")
@@ -159,6 +158,7 @@ enum SourceFocusChecks {
         session.start()
         session.surface.layoutSubtreeIfNeeded()
         try await wait("capture_first_frame") { session.hasCapturedFrame }
+        try checkCoalescedZoom(session)
         try checkIdleAfterSleep(session)
         let afterCapture = try await readableFrame(capturedTarget)
         try require(afterCapture == original, "Capturing must preserve the source window frame.")
@@ -237,6 +237,8 @@ enum SourceFocusChecks {
                 try require(siblingFocusedID == sibling.windowID, "The sibling must hold keyboard focus before restoration setup.")
                 return true
             }
+            let resolved = try await catalog.resolve(CaptureRequest(), preferredPID: sourceApp.processIdentifier)
+            try require(resolved.windowID == sibling.windowID, "Capture must resolve the exact focused sibling.")
             if minimized {
                 try await wait("request_minimize") {
                     try set(target, kAXMinimizedAttribute, kCFBooleanTrue)
@@ -339,7 +341,11 @@ enum SourceFocusChecks {
         settings.value.detectionNotifications = false
         settings.value.detectionCommand = ""
         let model = ApplicationModel(settings: settings)
-        defer { model.shutdown(); settings.value = previous }
+        NativeFocusDiagnostics.track(model)
+        let observation = model.$sessions.sink { sessions in
+            NativeFocusDiagnostics.event("session_sources", details: ["windows": sessions.map { $0.source.windowID }])
+        }
+        defer { observation.cancel(); model.shutdown(); settings.value = previous }
         let left = Viewport(rect: CGRect(x: 0, y: 0, width: 0.4, height: 1))
         let right = Viewport(rect: CGRect(x: 0.6, y: 0, width: 0.4, height: 1))
         model.start(source, viewport: left, intent: .region)
@@ -375,7 +381,9 @@ enum SourceFocusChecks {
                     "Closing one region must not dismiss its sibling's preview.")
         b.close()
         try require(!model.preview.isPresented && model.sessions.isEmpty, "Closing the preview owner must dismiss its preview.")
+        NativeFocusDiagnostics.begin("quick_region")
         try await checkQuickRegionTransition(source: source, model: model)
+        NativeFocusDiagnostics.begin("picker_capture")
         try await checkPickerCapture(source: source, model: model)
     }
 
@@ -417,6 +425,17 @@ enum SourceFocusChecks {
         withExtendedLifetime(window) { app.run() }
     }
 
+    @MainActor private static func checkPickerTarget(_ source: SCWindow, model: ApplicationModel, pickerPID: pid_t) throws {
+        let expected = source.owningApplication?.processID
+        let actual = model.preferredPID()
+        NativeFocusDiagnostics.event("picker_capture_target", details: [
+            "expected": expected ?? 0, "actual": actual ?? 0, "picker": pickerPID,
+            "frontmost": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
+            "saved": model.catalog.targets.lastExternalPID ?? 0
+        ])
+        try require(actual == expected && actual != nil, "Picker activation must preserve the external capture target.")
+    }
+
     @MainActor private static func checkPickerCapture(source: SCWindow, model: ApplicationModel) async throws {
         let controller = SettingsWindowController(model: model)
         controller.state.selection = .appearance
@@ -438,7 +457,11 @@ enum SourceFocusChecks {
             unsetenv("ICESCREEN_TEST_PICKER_RESULT")
             guard let pid = images.picker.processIdentifier else { throw RequestError.message("Picker did not start.") }
             try await wait("activate_picker_\(action)") { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
-            try require(model.preferredPID() == source.owningApplication?.processID, "The active picker must not become the capture target.")
+            try require(model.catalog.targets.pickerPID == pid, "The catalog must recognize the running picker.")
+            try checkPickerTarget(source, model: model, pickerPID: pid)
+            let windows = try await model.catalog.windows()
+            try require(!windows.contains { $0.owningApplication?.processID == pid },
+                        "The active picker must not appear in the capture catalog.")
             if !select {
                 try await checkPickerClicks(source: source, model: model, settings: controller.window!,
                                             pickerPID: pid, marker: result.appendingPathExtension("clicked"))
@@ -450,6 +473,8 @@ enum SourceFocusChecks {
                 return images.picker.processIdentifier == nil && !images.isLoading && NSApp.isActive
                     && NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
             }
+            try require(model.catalog.targets.pickerPID == nil, "Picker identity must be released after exit.")
+            try checkPickerTarget(source, model: model, pickerPID: pid)
             if select { try require(images.image?.name == result.lastPathComponent, "The picker must deliver the image.") }
             try require(controller.window?.isVisible == true, "Settings must remain open.")
             model.hotkeys.onCapture?(false)
@@ -473,6 +498,9 @@ enum SourceFocusChecks {
     @MainActor private static func postQuickCaptureClicks(at point: CGPoint, target: CGWindowID) async throws {
         let input = CGEventSource(stateID: .privateState)!
         let location = NSPoint(x: point.x, y: NSScreen.screens[0].frame.maxY - point.y)
+        // Settle the cursor before the first click arms the movement-sensitive gate.
+        try require(CGWarpMouseCursorPosition(point) == .success, "Could not move the pointer to the click target.")
+        try await Task.sleep(for: .milliseconds(60))
         for count: Int64 in [1, 2] {
             let hit = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
             try require(CGWindowID(exactly: hit) == target, "Click \(count) at \(point) would hit \(hit), expected \(target).")
@@ -481,8 +509,8 @@ enum SourceFocusChecks {
                 event.flags = [.maskCommand, .maskShift]
                 event.setIntegerValueField(.mouseEventClickState, value: count)
                 event.post(tap: .cgSessionEventTap)
-                try await Task.sleep(for: .milliseconds(15))
-                NativeFocusDiagnostics.event("click_posted", details: ["count": count, "type": type.rawValue])
+                NativeFocusDiagnostics.event("click_posted", details: ["target": target, "count": count, "type": type.rawValue])
+                try await Task.sleep(for: .milliseconds(30))
             }
         }
     }
@@ -504,7 +532,7 @@ enum SourceFocusChecks {
         model.settings.value.smartRegionCapture = false
         model.settings.value.multiWindow = false
         let exposed = CGPoint(x: source.frame.maxX - 48, y: source.frame.midY)
-        try await wait("exposed_source_beside_picker") { WindowCatalog.quickCaptureWindow(at: exposed) == source.windowID }
+        try await wait("exposed_source_beside_picker") { model.catalog.quickCaptureWindow(at: exposed) == source.windowID }
         try await postQuickCaptureClicks(at: exposed, target: source.windowID)
         try await wait("quick_capture_beside_picker") {
             if let error = model.error ?? model.sessions.first?.failure { throw RequestError.message(error) }
@@ -535,8 +563,11 @@ enum SourceFocusChecks {
     @MainActor private static func checkQuickRegionTransition(source: SCWindow, model: ApplicationModel) async throws {
         NativeFocusDiagnostics.step("focus_quick_region_source")
         try await model.catalog.focus(source)
-        try require(model.hotkeysActive, "Quick capture must receive the configured modifier double-click.")
         model.settings.value.quickCaptureModifiers = [.command, .shift]
+        try require(model.hotkeysActive && model.hotkeys.isActive, "The quick capture event tap must be enabled.")
+        try require(model.hotkeys.quickRegionCapture && !model.hotkeys.recording
+                    && model.hotkeys.quickCaptureModifiers == [.command, .shift],
+                    "The event tap must use the configured quick capture modifiers.")
         let top = NSScreen.screens[0].frame.maxY
         let originalPointer = CGEvent(source: nil)!.location
         defer { CGWarpMouseCursorPosition(originalPointer) }
@@ -548,7 +579,7 @@ enum SourceFocusChecks {
                               CGPoint(x: frame.maxX, y: frame.minY), CGPoint(x: frame.minX, y: frame.minY)]
             var exposed: CGPoint?
             try await wait("exposed_quick_region_source") {
-                exposed = candidates.first { WindowCatalog.quickCaptureWindow(at: $0) == source.windowID }
+                exposed = candidates.first { model.catalog.quickCaptureWindow(at: $0) == source.windowID }
                 guard exposed != nil else {
                     let hits = candidates.map { point -> String in
                         let location = NSPoint(x: point.x, y: top - point.y)
@@ -669,11 +700,10 @@ enum SourceFocusChecks {
         var videoSource: SCWindow?
         NativeFocusDiagnostics.step("discover_terminal_and_fullscreen_windows")
         for _ in 0..<160 {
-            await catalog.refresh()
-            if let error = catalog.error { throw RequestError.message(error) }
-            source = catalog.windows.first { $0.owningApplication?.processID == terminal.processIdentifier
+            let windows = try await catalog.windows()
+            source = windows.first { $0.owningApplication?.processID == terminal.processIdentifier
                 && $0.isOnScreen && $0.frame.width >= 200 && $0.frame.height >= 200 && $0.title?.isEmpty == false }
-            videoSource = catalog.windows.first { $0.owningApplication?.processID == video.processIdentifier
+            videoSource = windows.first { $0.owningApplication?.processID == video.processIdentifier
                 && $0.title == "IceScreen focus check 1" }
             if source != nil && videoSource != nil { break }
             try await Task.sleep(for: .milliseconds(50))
@@ -734,7 +764,7 @@ enum SourceFocusChecks {
         session.onFocus = { window in
             requests += 1
             NativeFocusDiagnostics.event("focus_callback_started", details: ["request": requests, "windowID": window.windowID])
-            try await catalog.focus(window)
+            try await NativeFocusDiagnostics.focus(window, using: catalog)
             confirmations += 1
             NativeFocusDiagnostics.event("focus_callback_confirmed", details: ["confirmation": confirmations, "windowID": window.windowID])
         }
@@ -969,6 +999,32 @@ enum SourceFocusChecks {
         return entries.first { ($0[kCGWindowNumber as String] as? CGWindowID) == id }?[kCGWindowIsOnscreen as String] as? Bool == true
     }
 
+    @MainActor private static func checkCoalescedZoom(_ session: CaptureSession) throws {
+        NativeFocusDiagnostics.step("static_source_zoom_and_reset")
+        let previous = (session.idleDetection, session.changeDetection, session.onDetection)
+        defer {
+            session.onDetection = previous.2
+            session.idleDetection = previous.0
+            session.changeDetection = previous.1
+        }
+        session.idleDetection = true
+        session.changeDetection = true
+        var events: [DetectionEvent] = []
+        session.onDetection = { events.append($0) }
+        guard let activity = session.pipeline.output.onActivity else {
+            throw RequestError.message("Expected the capture activity callback.")
+        }
+        // Keep both requests in one main-actor turn. No intervening frame can restore the baseline.
+        let now = ProcessInfo.processInfo.systemUptime
+        activity(true, now)
+        session.zoomIn()
+        session.resetZoom()
+        session.tick(at: now + session.idleSeconds + 1)
+        try require(session.idle && events == [.idle], "An unmodified stream must retain its idle deadline.")
+        activity(false, now + max(session.idleSeconds, session.changeSeconds) + 2)
+        try require(!session.idle && events == [.idle, .change], "The next change must not become a new baseline.")
+    }
+
     @MainActor private static func checkIdleAfterSleep(_ session: CaptureSession) throws {
         NativeFocusDiagnostics.step("idle_detection_after_sleep")
         let previous = session.idleDetection
@@ -981,14 +1037,14 @@ enum SourceFocusChecks {
         let detecting = chrome.state.detectionTitle
         // Drive the capture callbacks synchronously so mouse and media events cannot refresh the panel.
         for display in [true, false] {
-            activity(true)
+            activity(true, ProcessInfo.processInfo.systemUptime)
             session.tick(at: ProcessInfo.processInfo.systemUptime + session.idleSeconds + 1)
             try require(session.idle && chrome.state.value.idle && chrome.state.value.message != nil,
                         "The panel must show the idle message before sleep.")
             session.suspend(true, display: display)
             session.suspend(false, display: display)
-            activity(true)
-            for _ in 0..<3 { activity(false) }
+            activity(true, ProcessInfo.processInfo.systemUptime)
+            for _ in 0..<3 { activity(false, ProcessInfo.processInfo.systemUptime) }
             try require(!session.idle && !chrome.state.value.idle && chrome.state.value.message == nil
                         && chrome.state.detectionTitle == detecting && chrome.state.value.detection,
                         "Wake must restore the detecting indicator and clear the idle message without other events.")

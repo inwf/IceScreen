@@ -41,7 +41,8 @@ enum CaptureInputChecks {
             precondition(hypot(capturedPoint.x - point.x, capturedPoint.y - point.y) < 1)
             captures += 1
         }
-        precondition(monitor.start(), "Could not install the real capture event tap.")
+        precondition(monitor.start() && monitor.isActive, "Could not install the real capture event tap.")
+        precondition(monitor.start() && monitor.isActive, "Rechecking an active tap must keep it running.")
         defer { monitor.stop() }
         let source = CGEventSource(stateID: .privateState)!
         let originalPointer = CGEvent(source: nil)!.location
@@ -115,6 +116,7 @@ enum CaptureInputChecks {
         monitor.quickCaptureModifiers = [.command, .shift]
         try await click()
         monitor.stop()
+        precondition(!monitor.isActive)
         try await settle()
         expect([.leftMouseDown, .leftMouseUp])
         print("Passed native event-tap double-click isolation, exact combinations, deferred singles, dragging, recording, settings changes and shutdown checks.")

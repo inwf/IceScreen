@@ -6,42 +6,36 @@ import OSLog
 import IceCore
 
 @MainActor
-final class WindowCatalog: ObservableObject {
+final class WindowCatalog {
     private static let focusLog = Logger(subsystem: "org.icescreen.app", category: "SourceFocus")
-    @Published private(set) var windows: [SCWindow] = []
-    @Published private(set) var loading = false
-    @Published var error: String?
-    private var refreshTask: Task<Void, Never>?
+    let targets = CaptureTargetHistory()
+    private var refreshTask: Task<[SCWindow], Error>?
     private var focusGeneration = 0
 
-    func refresh() async {
-        if let refreshTask { await refreshTask.value; return }
-        let task = Task { await loadWindows() }
-        refreshTask = task
-        await task.value
-        refreshTask = nil
-    }
-
-    func discardWindows() {
-        windows.removeAll()
-    }
-
-    private func loadWindows() async {
-        loading = true
-        defer { loading = false }
-        do {
+    // Share only the in-flight enumeration. Each caller owns its immutable
+    // result, and a failed refresh cannot expose a previous window list.
+    func windows() async throws -> [SCWindow] {
+        try Task.checkCancellation()
+        let pending = refreshTask ?? Task {
+            defer { refreshTask = nil }
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-            windows = content.windows.filter { window in
+            let pickerPID = targets.pickerPID
+            return content.windows.filter { window in
                 guard window.windowLayer == 0, let owner = window.owningApplication,
+                      owner.processID != pickerPID,
                       !ApplicationIdentity.isIceScreen(processID: owner.processID, bundleID: owner.bundleIdentifier) else { return false }
                 let frame = window.frame
                 return frame.width >= 48 && frame.height >= 48
             }
-            error = nil
-        } catch { self.error = error.localizedDescription }
+        }
+        refreshTask = pending
+        let result = try await pending.value
+        try Task.checkCancellation()
+        return result
     }
 
-    func resolve(_ request: CaptureRequest, preferredPID: pid_t?) throws -> SCWindow {
+    func resolve(_ request: CaptureRequest, preferredPID: pid_t?) async throws -> SCWindow {
+        let windows = try await windows()
         // Preserve the original fallback and tie order, sorting only actual matches.
         func ordered(_ a: SCWindow, _ b: SCWindow) -> Bool {
             let lhs = a.owningApplication?.applicationName ?? ""
@@ -74,14 +68,12 @@ final class WindowCatalog: ObservableObject {
     }
 
     private func focusedWindow(in candidates: [SCWindow], pid: pid_t) -> SCWindow? {
-        guard !candidates.isEmpty else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        var result: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &result) == .success,
-              let result, CFGetTypeID(result) == AXUIElementGetTypeID() else { return nil }
-        if candidates.count == 1 { return candidates[0] }
-        let element = unsafeBitCast(result, to: AXUIElement.self)
-        // Read one snapshot across the process boundary, then score each window once.
+        guard !candidates.isEmpty, let element = WindowActivation.focusedElement(of: pid) else { return nil }
+        // Identical titles and frames are common for stacked windows.
+        if let id = try? WindowActivation.windowID(of: element) {
+            return candidates.first { $0.windowID == id && $0.owningApplication?.processID == pid }
+        }
+        // Some apps expose only title and bounds through Accessibility.
         var titleValue: CFTypeRef?, positionValue: CFTypeRef?, sizeValue: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleValue)
         AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue)
@@ -96,7 +88,7 @@ final class WindowCatalog: ObservableObject {
         let title = titleValue as? String
         var best: SCWindow?
         var bestScore = Double.infinity
-        for window in candidates {
+        for window in candidates where window.owningApplication?.processID == pid {
             let target = window.frame
             let titlePenalty: Double = title == window.title ? 0 : 1
             let score = titlePenalty + abs(position.x - target.minX) + abs(position.y - target.minY)
@@ -111,7 +103,7 @@ final class WindowCatalog: ObservableObject {
 
     // Check the actual mouse target before the event tap withholds a click.
     // NSApp.windows alone cannot identify windows owned by the picker process.
-    static func quickCaptureWindow(at point: CGPoint) -> CGWindowID? {
+    func quickCaptureWindow(at point: CGPoint) -> CGWindowID? {
         guard let screen = NSScreen.screens.first else { return nil }
         let location = NSPoint(x: point.x, y: screen.frame.maxY - point.y)
         let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
@@ -119,7 +111,7 @@ final class WindowCatalog: ObservableObject {
               let records = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
               let hit = records.first, hit[kCGWindowNumber as String] as? CGWindowID == id,
               hit[kCGWindowLayer as String] as? Int == 0,
-              let pid = hit[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+              let pid = hit[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(), pid != targets.pickerPID,
               ApplicationIdentity.externalPID(NSRunningApplication(processIdentifier: pid)) != nil else { return nil }
         return id
     }
@@ -189,16 +181,15 @@ final class WindowCatalog: ObservableObject {
                         try set(root, kAXHiddenAttribute, kCFBooleanFalse, operation: L10n.text("显示来源应用", "Show source app"))
                     }
                     if progress.requiresApplicationActivation(for: observation) {
-                        // Activating all windows first can give keyboard focus to a sibling
-                        // on the current desktop while switching to the retained window's Space.
-                        let targetSpaceFirst = !requestedExactSpace && !observation.onVisibleSpace
-                            && !observation.hidden && reference.retainedElement != nil
-                        if targetSpaceFirst {
+                        // Let WindowServer switch Spaces before AppKit can select a
+                        // different main window on the desktop we are leaving.
+                        if !requestedExactSpace && !observation.onVisibleSpace
+                            && !observation.hidden && reference.retainedElement != nil {
                             requestedExactSpace = true
                             try WindowActivation.bringForward(processID: pid, windowID: windowID)
+                            throw SourceFocusPending(operation: L10n.text("等待切换到来源窗口所在桌面", "Wait for the source window’s Space"))
                         }
-                        // Keep application activation for missing AX windows and stalled Space changes.
-                        let accepted = app.activate(options: targetSpaceFirst ? [] : [.activateAllWindows])
+                        let accepted = app.activate(options: [.activateAllWindows])
                         Self.focusLog.debug("Application activation: accepted=\(accepted), PID=\(pid), window=\(windowID), visibleSpace=\(observation.onVisibleSpace), hidden=\(observation.hidden)")
                     }
                 }

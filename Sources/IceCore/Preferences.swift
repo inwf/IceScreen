@@ -131,6 +131,16 @@ public struct Preferences: Codable, Equatable, Sendable {
 
     public init() {}
 
+    private var regionConflictsWithCapture: Bool {
+        effectiveRegionShortcut?.usesSameKeys(as: shortcut) == true
+    }
+
+    private var closeAllConflictsWithCapture: Bool {
+        guard let closeAllShortcut else { return false }
+        return shortcut.usesSameKeys(as: closeAllShortcut)
+            || effectiveRegionShortcut?.usesSameKeys(as: closeAllShortcut) == true
+    }
+
     public func shortcutConflict(_ candidate: Shortcut, for action: ShortcutAction) -> String? {
         var proposed = self
         switch action {
@@ -138,11 +148,10 @@ public struct Preferences: Codable, Equatable, Sendable {
         case .region: proposed.regionShortcut = candidate
         case .closeAll: proposed.closeAllShortcut = candidate
         }
-        if let region = proposed.effectiveRegionShortcut, proposed.shortcut.usesSameKeys(as: region) {
+        if proposed.regionConflictsWithCapture {
             return L10n.text("窗口捕获与区域捕获需要使用不同的快捷键。", "Window and region capture must use different shortcuts.")
         }
-        if let close = proposed.closeAllShortcut,
-           proposed.shortcut.usesSameKeys(as: close) || proposed.effectiveRegionShortcut?.usesSameKeys(as: close) == true {
+        if proposed.closeAllConflictsWithCapture {
             return L10n.text("关闭全部浮窗的快捷键与捕获快捷键冲突。", "The close-all shortcut conflicts with a capture shortcut.")
         }
         return nil
@@ -160,49 +169,61 @@ public struct Preferences: Codable, Equatable, Sendable {
         case mediaControls, mediaSeek, mediaSpace
     }
 
+    private struct SavedRate: Decodable {
+        let value: Int?
+        init(from decoder: Decoder) throws {
+            value = try? decoder.singleValueContainer().decode(Int.self)
+        }
+    }
+
     public init(from decoder: Decoder) throws {
         self.init()
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? language
-        multiWindow = try c.decodeIfPresent(Bool.self, forKey: .multiWindow) ?? multiWindow
-        defaultFPS = try c.decodeIfPresent(Int.self, forKey: .defaultFPS) ?? defaultFPS
-        appFrameRates = try c.decodeIfPresent([String: Int].self, forKey: .appFrameRates) ?? appFrameRates
-        preferredWidth = try c.decodeIfPresent(Double.self, forKey: .preferredWidth) ?? preferredWidth
-        autoHide = try c.decodeIfPresent(Bool.self, forKey: .autoHide) ?? autoHide
-        enhanceContrast = try c.decodeIfPresent(Bool.self, forKey: .enhanceContrast) ?? enhanceContrast
-        contrastStrength = try c.decodeIfPresent(Double.self, forKey: .contrastStrength) ?? contrastStrength
-        sharpnessStrength = try c.decodeIfPresent(Double.self, forKey: .sharpnessStrength) ?? sharpnessStrength
-        idleDetection = try c.decodeIfPresent(Bool.self, forKey: .idleDetection) ?? idleDetection
-        idleSeconds = try c.decodeIfPresent(Double.self, forKey: .idleSeconds) ?? idleSeconds
-        changeDetection = try c.decodeIfPresent(Bool.self, forKey: .changeDetection) ?? changeDetection
-        changeSeconds = try c.decodeIfPresent(Double.self, forKey: .changeSeconds) ?? changeSeconds
-        sensitiveDetection = try c.decodeIfPresent(Bool.self, forKey: .sensitiveDetection) ?? sensitiveDetection
-        detectionNotifications = try c.decodeIfPresent(Bool.self, forKey: .detectionNotifications) ?? detectionNotifications
-        detectionCommand = try c.decodeIfPresent(String.self, forKey: .detectionCommand) ?? detectionCommand
-        detectionCommandTimeout = try c.decodeIfPresent(Double.self, forKey: .detectionCommandTimeout) ?? detectionCommandTimeout
-        shortcut = try c.decodeIfPresent(Shortcut.self, forKey: .shortcut) ?? shortcut
-        regionShortcut = try c.decodeIfPresent(Shortcut.self, forKey: .regionShortcut)
-        closeAllShortcut = try c.decodeIfPresent(Shortcut.self, forKey: .closeAllShortcut)
-        clickToFocus = try c.decodeIfPresent(Bool.self, forKey: .clickToFocus) ?? clickToFocus
-        sourceFocusBehavior = try c.decodeIfPresent(SourceFocusBehavior.self, forKey: .sourceFocusBehavior) ?? sourceFocusBehavior
-        showOnFullscreenSpaces = try c.decodeIfPresent(Bool.self, forKey: .showOnFullscreenSpaces) ?? showOnFullscreenSpaces
-        quickRegionCapture = try c.decodeIfPresent(Bool.self, forKey: .quickRegionCapture) ?? quickRegionCapture
-        smartRegionCapture = try c.decodeIfPresent(Bool.self, forKey: .smartRegionCapture) ?? smartRegionCapture
-        cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? cornerRadius
-        showHoverHints = try c.decodeIfPresent(Bool.self, forKey: .showHoverHints) ?? showHoverHints
-        panelPosition = try c.decodeIfPresent(ZoomAnchor.self, forKey: .panelPosition) ?? panelPosition
-        triggerModifier = try c.decodeIfPresent(TriggerModifier.self, forKey: .triggerModifier) ?? triggerModifier
-        quickCaptureModifiers = try c.decodeIfPresent(QuickCaptureModifiers.self, forKey: .quickCaptureModifiers)
-            ?? QuickCaptureModifiers(trigger: triggerModifier)
-        quickLook = try c.decodeIfPresent(Bool.self, forKey: .quickLook) ?? quickLook
-        mediaControls = try c.decodeIfPresent(Bool.self, forKey: .mediaControls) ?? mediaControls
-        mediaSeek = try c.decodeIfPresent(Bool.self, forKey: .mediaSeek) ?? mediaSeek
-        mediaSpace = try c.decodeIfPresent(Bool.self, forKey: .mediaSpace) ?? mediaSpace
-        dimOnHover = try c.decodeIfPresent(Bool.self, forKey: .dimOnHover) ?? dimOnHover
-        hoverBlur = try c.decodeIfPresent(Double.self, forKey: .hoverBlur) ?? hoverBlur
-        panelOpacity = try c.decodeIfPresent(Double.self, forKey: .panelOpacity) ?? panelOpacity
-        autoHideOpacity = try c.decodeIfPresent(Double.self, forKey: .autoHideOpacity) ?? autoHideOpacity
-        showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? showMenuBarIcon
+        // Old or malformed fields must not discard unrelated user settings.
+        func read<T: Decodable>(_ key: CodingKeys, default fallback: T) -> T {
+            (try? c.decode(T.self, forKey: key)) ?? fallback
+        }
+        language = read(.language, default: language)
+        multiWindow = read(.multiWindow, default: multiWindow)
+        defaultFPS = read(.defaultFPS, default: defaultFPS)
+        if let rates = try? c.decode([String: SavedRate].self, forKey: .appFrameRates) {
+            appFrameRates = rates.compactMapValues(\.value)
+        }
+        preferredWidth = read(.preferredWidth, default: preferredWidth)
+        autoHide = read(.autoHide, default: autoHide)
+        enhanceContrast = read(.enhanceContrast, default: enhanceContrast)
+        contrastStrength = read(.contrastStrength, default: contrastStrength)
+        sharpnessStrength = read(.sharpnessStrength, default: sharpnessStrength)
+        idleDetection = read(.idleDetection, default: idleDetection)
+        idleSeconds = read(.idleSeconds, default: idleSeconds)
+        changeDetection = read(.changeDetection, default: changeDetection)
+        changeSeconds = read(.changeSeconds, default: changeSeconds)
+        sensitiveDetection = read(.sensitiveDetection, default: sensitiveDetection)
+        detectionNotifications = read(.detectionNotifications, default: detectionNotifications)
+        detectionCommand = read(.detectionCommand, default: detectionCommand)
+        detectionCommandTimeout = read(.detectionCommandTimeout, default: detectionCommandTimeout)
+        shortcut = read(.shortcut, default: shortcut)
+        regionShortcut = try? c.decode(Shortcut.self, forKey: .regionShortcut)
+        closeAllShortcut = try? c.decode(Shortcut.self, forKey: .closeAllShortcut)
+        clickToFocus = read(.clickToFocus, default: clickToFocus)
+        sourceFocusBehavior = read(.sourceFocusBehavior, default: sourceFocusBehavior)
+        showOnFullscreenSpaces = read(.showOnFullscreenSpaces, default: showOnFullscreenSpaces)
+        quickRegionCapture = read(.quickRegionCapture, default: quickRegionCapture)
+        smartRegionCapture = read(.smartRegionCapture, default: smartRegionCapture)
+        cornerRadius = read(.cornerRadius, default: cornerRadius)
+        showHoverHints = read(.showHoverHints, default: showHoverHints)
+        panelPosition = read(.panelPosition, default: panelPosition)
+        triggerModifier = read(.triggerModifier, default: triggerModifier)
+        quickCaptureModifiers = read(.quickCaptureModifiers, default: QuickCaptureModifiers(trigger: triggerModifier))
+        quickLook = read(.quickLook, default: quickLook)
+        mediaControls = read(.mediaControls, default: mediaControls)
+        mediaSeek = read(.mediaSeek, default: mediaSeek)
+        mediaSpace = read(.mediaSpace, default: mediaSpace)
+        dimOnHover = read(.dimOnHover, default: dimOnHover)
+        hoverBlur = read(.hoverBlur, default: hoverBlur)
+        panelOpacity = read(.panelOpacity, default: panelOpacity)
+        autoHideOpacity = read(.autoHideOpacity, default: autoHideOpacity)
+        showMenuBarIcon = read(.showMenuBarIcon, default: showMenuBarIcon)
     }
 
     public func fps(for bundleID: String) -> Int {
@@ -210,7 +231,21 @@ public struct Preferences: Codable, Equatable, Sendable {
         return Self.frameRates.contains(value) ? value : 10
     }
 
+    public func needsPanelUpdate(from old: Self) -> Bool {
+        language != old.language || clickToFocus != old.clickToFocus || quickLook != old.quickLook
+            || mediaControls != old.mediaControls || mediaSeek != old.mediaSeek
+            || showOnFullscreenSpaces != old.showOnFullscreenSpaces || triggerModifier != old.triggerModifier
+            || cornerRadius != old.cornerRadius || showHoverHints != old.showHoverHints
+            || dimOnHover != old.dimOnHover || hoverBlur != old.hoverBlur
+            || panelOpacity != old.panelOpacity || autoHideOpacity != old.autoHideOpacity
+            || contrastStrength != old.contrastStrength || sharpnessStrength != old.sharpnessStrength
+            || idleSeconds != old.idleSeconds || changeSeconds != old.changeSeconds
+    }
+
     public mutating func normalize() {
+        // Restoring the automatic region shortcut can introduce a second conflict.
+        if regionConflictsWithCapture { regionShortcut = nil }
+        if closeAllConflictsWithCapture { closeAllShortcut = nil }
         if !quickCaptureModifiers.isValid { quickCaptureModifiers = QuickCaptureModifiers(trigger: triggerModifier) }
         if !Self.frameRates.contains(defaultFPS) { defaultFPS = 10 }
         appFrameRates = appFrameRates.filter { Self.frameRates.contains($0.value) }

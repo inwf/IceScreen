@@ -325,7 +325,7 @@ private struct MediaSeekControl: View {
     @State private var value = 0.0
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        TimelineView(.animation(minimumInterval: 1, paused: !snapshot.playing || dragging)) { context in
             let duration = max(1, snapshot.duration ?? 1)
             let position = dragging ? value : snapshot.position(at: context.date.timeIntervalSince1970)
             VStack(spacing: 0) {

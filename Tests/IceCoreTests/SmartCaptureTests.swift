@@ -2,6 +2,14 @@ import XCTest
 @testable import IceCore
 
 final class SmartCaptureTests: XCTestCase {
+    func testQuickCaptureOnDisplayWithNegativeOrigin() {
+        let frame = CGRect(x: -1800, y: -500, width: 1200, height: 800)
+        let point = SmartCapture.normalized(CGPoint(x: -1500, y: 100), in: frame)
+        XCTAssertEqual(point, CGPoint(x: 0.25, y: 0.75))
+        XCTAssertEqual(SmartCapture.select(at: point, candidates: []).sourceRect(in: frame.size),
+                       CGRect(x: 150, y: 500, width: 300, height: 200))
+    }
+
     func testSemanticBoundaryWinsOverNestedVideoRectangles() {
         let outer = CGRect(x: 0.1, y: 0.2, width: 0.8, height: 0.6)
         let result = SmartCapture.select(at: CGPoint(x: 0.5, y: 0.5), candidates: [

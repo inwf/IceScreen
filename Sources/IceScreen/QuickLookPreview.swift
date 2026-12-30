@@ -67,7 +67,11 @@ final class QuickLookPreview {
     }
 
     private func present(_ session: CaptureSession) {
-        let screen = session.panel.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        guard let screen = session.panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame,
+              screen.width > 64, screen.height > 64 else {
+            close(animated: false)
+            return
+        }
         let sourceSize = session.currentSourceSize
         let ratio = sourceSize.width / sourceSize.height
         let width = min(sourceSize.width, screen.width - 64, (screen.height - 64) * ratio)
@@ -102,7 +106,7 @@ final class QuickLookPreview {
             let target = mediaSession
             let toggle = mediaGesture.release(at: ProcessInfo.processInfo.systemUptime)
             close()
-            if toggle { target?.mediaAction("toggle") }
+            if toggle { target?.mediaAction(.toggle) }
             return
         }
         gesture.release(at: ProcessInfo.processInfo.systemUptime)

@@ -42,6 +42,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     deinit { pressureSource?.cancel() }
 
     func show() {
+        model.rememberFrontmostApp()
         lifetime.opened()
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         if window == nil {
@@ -86,14 +87,16 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         guard let executable = Bundle.main.executableURL else { images.error = pickerError(); return }
         do {
-            if let id = Bundle.main.bundleIdentifier { NSApp.yieldActivation(toApplicationWithBundleIdentifier: id) }
-            let arguments = [AppearanceImagePicker.argument, L10n.language.rawValue]
-            try images.picker.start(executable: executable, arguments: arguments) { [weak self] result in
-                guard let self, self.window?.isVisible == true, self.state.selection == .appearance else { return }
-                switch result {
-                case .selected(let bookmark): self.state.images.load(.picked(bookmark))
-                case .cancelled: break
-                case .failed: self.state.images.error = pickerError()
+            try model.catalog.targets.launchPicker(images.picker) {
+                if let id = Bundle.main.bundleIdentifier { NSApp.yieldActivation(toApplicationWithBundleIdentifier: id) }
+                let arguments = [AppearanceImagePicker.argument, L10n.language.rawValue]
+                try images.picker.start(executable: executable, arguments: arguments) { [weak self] result in
+                    guard let self, self.window?.isVisible == true, self.state.selection == .appearance else { return }
+                    switch result {
+                    case .selected(let bookmark): self.state.images.load(.picked(bookmark))
+                    case .cancelled: break
+                    case .failed: self.state.images.error = pickerError()
+                    }
                 }
             }
         } catch { images.error = pickerError() }

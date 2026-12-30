@@ -9,7 +9,9 @@ enum NativeFocusDiagnostics {
     private(set) static var stage = "startup"
     private static var applications: [String: NSRunningApplication] = [:]
     private static weak var session: CaptureSession?
-    static var captureFailure: String? { session?.failure ?? session?.surface.frameView.renderFailure }
+    private static weak var model: ApplicationModel?
+    private static var currentSession: CaptureSession? { model?.sessions.first ?? session }
+    static var captureFailure: String? { currentSession?.failure ?? currentSession?.surface.frameView.renderFailure }
 
     static func configure(at url: URL) throws {
         precondition(FileManager.default.createFile(atPath: url.path, contents: nil))
@@ -24,6 +26,22 @@ enum NativeFocusDiagnostics {
     static func track(_ value: CaptureSession) {
         session = value
         snapshot("capture_session_ready")
+    }
+
+    static func track(_ value: ApplicationModel) {
+        session = nil
+        model = value
+        begin("sibling_regions")
+    }
+
+    static func focus(_ target: SourceWindowTarget, using catalog: WindowCatalog) async throws {
+        do { try await catalog.focus(target) }
+        catch {
+            event("focus_callback_failed", details: [
+                "windowID": target.windowID, "resolution": target.resolutionState, "error": String(describing: error)
+            ])
+            throw error
+        }
     }
 
     static func begin(_ name: String) {
@@ -111,7 +129,12 @@ enum NativeFocusDiagnostics {
         }
         do { record["visibleSpaces"] = try WindowActivation.visibleSpaceIDs() }
         catch { record["spaceError"] = error.localizedDescription }
-        if let session {
+        if let model {
+            record["sessionSources"] = model.sessions.map { $0.source.windowID }
+            record["modelError"] = model.error
+            record["tapEnabled"] = model.hotkeys.isActive
+        }
+        if let session = currentSession {
             record["panel"] = [
                 "window": session.panel.windowNumber, "visible": session.panel.isVisible,
                 "onActiveSpace": session.panel.isOnActiveSpace, "key": session.panel.isKeyWindow,

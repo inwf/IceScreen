@@ -7,6 +7,11 @@ public struct CaptureCandidate: Sendable {
 }
 
 public enum SmartCapture {
+    public static func normalized(_ point: CGPoint, in frame: CGRect) -> CGPoint {
+        guard !frame.isEmpty else { return CGPoint(x: 0.5, y: 0.5) }
+        return CGPoint(x: (point.x - frame.minX) / frame.width, y: (point.y - frame.minY) / frame.height)
+    }
+
     public static func select(at point: CGPoint, candidates: [CaptureCandidate]) -> Viewport {
         if let rect = detected(at: point, candidates: candidates) { return Viewport(rect: rect) }
         return Viewport(rect: CGRect(x: point.x - 0.125, y: point.y - 0.125, width: 0.25, height: 0.25))

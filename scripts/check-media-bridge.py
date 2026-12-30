@@ -18,6 +18,7 @@ process = subprocess.Popen(
 try:
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
+    refreshed = False
     deadline = time.monotonic() + 10
     while True:
         assert time.monotonic() < deadline, "System media service did not return a snapshot"
@@ -28,12 +29,21 @@ try:
         assert line, "Media helper closed its output"
         response = json.loads(line)
         assert "error" not in response, response.get("error")
+        if response.get("errorCode") == "timeout":
+            continue
+        assert "errorCode" not in response, response["errorCode"]
         if "snapshots" not in response:
             continue
         snapshots = response["snapshots"]
         assert isinstance(snapshots, list)
         identifiers = [item["id"] for item in snapshots]
         assert len(set(identifiers)) == len(identifiers), "Media clients must have unique identifiers"
+        if not refreshed:
+            process.stdin.write('{"action":"refresh"}\n')
+            process.stdin.flush()
+            refreshed = True
+            deadline = time.monotonic() + 10
+            continue
         print(f"Media bridge loaded and queried the system: {len(snapshots)} active clients")
         break
     process.stdin.close()

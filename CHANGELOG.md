@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Changed
+
+- Quick region capture runs Accessibility queries and image analysis off the main thread. Starting a new capture in single-panel mode cancels the previous request.
+- Changing shortcuts or editing a detection command leaves the panel appearance alone. Paused media with unchanged playback information no longer sends repeated updates to the app.
+
+### Fixed
+
+- Zooming in and immediately resetting the zoom on a static window preserves idle and change notifications. When the crop changes, a late frame from the previous area can no longer trigger a false change alert or run a detection command.
+- When shortcut recovery or migration creates a conflict, capture takes priority and the conflicting close-all shortcut is disabled.
+- Opening the image picker now preserves the previous capture target while the picker starts and when it closes.
+- Returning to a full-screen window targets its window ID before activating the rest of the app, so a window on another desktop is less likely to take keyboard focus.
+- Rechecking permissions now reinstalls the global shortcut listener if macOS has disabled it.
+- Capture and source focus tracking use the system window ID when available, even for windows with identical titles and positions.
+- Rapidly pausing and resuming capture discards frames and errors from the previous stream. Detection checks the final frame of a burst even when the source stops sending frames.
+- New panels cascade inside the display at every starting position. If Metal enhancement becomes unavailable, compatible captures continue showing the original image.
+- A damaged setting no longer prevents startup. IceScreen keeps readable preferences and uses defaults for invalid fields.
+
+---
+
+### 变更
+
+- 快速局部捕获在后台查询辅助功能并分析图像。单浮窗模式下，发起新捕获会取消上一次尚未完成的请求。
+- 修改快捷键或编辑检测命令时，浮窗外观保持不变。媒体暂停且播放信息未变化时，辅助进程不再重复发送相同状态。
+
+### 修复
+
+- 静止窗口放大后立即复位，仍能按时收到空闲提醒和下一次画面变化提醒。切换捕获区域时，旧区域迟到的画面不会再误触发变化提醒或检测命令。
+- 恢复设置或迁移快捷键时若出现冲突，优先保留捕获操作，停用与之冲突的“关闭全部浮窗”快捷键。
+- 打开图片选择器时保留原来的捕获目标，避免选图或取消后快捷键指向其他应用。
+- 切回全屏窗口时先按窗口 ID 定位，减少同一应用在其他桌面的窗口抢走键盘焦点的情况。
+- 重新检查权限时，如果 macOS 已停用全局快捷键监听，IceScreen 会重新注册监听。
+- 捕获和跟踪焦点时优先使用系统窗口 ID，区分标题和位置相同的窗口。
+- 快速暂停再恢复时会丢弃旧捕获流的画面和错误。画面连续变化后即使来源停止送帧，内容检测也会检查最后一帧。
+- 从各个起始位置新建的浮窗都会在屏幕内错开排列。Metal 增强暂时不可用时，兼容的捕获画面会继续显示原图。
+- 修复设置损坏导致应用无法启动的问题。保留可读取的设置，异常字段恢复默认值。
+
 ## 1.2.19 — 2026-12-30
 
 ### Changed

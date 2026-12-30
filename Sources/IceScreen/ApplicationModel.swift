@@ -8,34 +8,6 @@ import Combine
 import IceCore
 
 @MainActor
-final class SettingsStore: ObservableObject {
-    private let defaults: UserDefaults
-    @Published var value: Preferences {
-        willSet { L10n.language = newValue.language }
-        didSet {
-            do { defaults.set(try JSONEncoder().encode(value), forKey: "IceScreen.preferences.v1") }
-            catch { fatalError("Cannot encode IceScreen settings: \(error)") }
-        }
-    }
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        if let data = defaults.data(forKey: "IceScreen.preferences.v1") {
-            do { value = try JSONDecoder().decode(Preferences.self, from: data); value.normalize() }
-            catch { fatalError("Cannot read IceScreen settings: \(error)") }
-        } else { value = Preferences() }
-        if !defaults.bool(forKey: "IceScreen.interactionDefaults.v2") {
-            let previousDefault = Shortcut(keyCode: 49, option: true, control: true, function: false, label: "Space")
-            if value.shortcut == previousDefault { value.shortcut = Shortcut() }
-            do { defaults.set(try JSONEncoder().encode(value), forKey: "IceScreen.preferences.v1") }
-            catch { fatalError("Cannot persist migrated IceScreen settings: \(error)") }
-            defaults.set(true, forKey: "IceScreen.interactionDefaults.v2")
-        }
-        L10n.language = value.language
-    }
-}
-
-@MainActor
 final class ApplicationModel: ObservableObject {
     let settings: SettingsStore
     let catalog = WindowCatalog()
@@ -57,7 +29,6 @@ final class ApplicationModel: ObservableObject {
     private var mouseLocal: Any?
     private var observers: [NSObjectProtocol] = []
     private var settingsSubscription: AnyCancellable?
-    private var lastExternalPID: pid_t?
     private var captureGeneration = 0
     private var captureTasks: [UUID: Task<Void, Never>] = [:]
     private var selectionTask: Task<Void, Never>?
@@ -65,14 +36,9 @@ final class ApplicationModel: ObservableObject {
 
     init(settings store: SettingsStore? = nil) {
         self.settings = store ?? SettingsStore()
-        lastExternalPID = ApplicationIdentity.externalPID(NSWorkspace.shared.frontmostApplication)
-        hotkeys.shortcut = settings.value.shortcut
-        hotkeys.regionShortcut = settings.value.effectiveRegionShortcut
-        hotkeys.closeAllShortcut = settings.value.closeAllShortcut
-        hotkeys.quickRegionCapture = settings.value.quickRegionCapture
-        hotkeys.quickCaptureModifiers = settings.value.quickCaptureModifiers
-        hotkeys.quickCaptureWindow = WindowCatalog.quickCaptureWindow(at:)
-        hotkeys.triggerModifier = settings.value.triggerModifier
+        rememberFrontmostApp()
+        hotkeys.apply(settings.value)
+        hotkeys.quickCaptureWindow = catalog.quickCaptureWindow(at:)
         hotkeys.onCapture = { [weak self] region in
             guard let self else { return }
             if region && self.isSelectingRegion {
@@ -120,48 +86,24 @@ final class ApplicationModel: ObservableObject {
                 session.sourceFocusChanged(windowID: windowID, behavior: self.settings.value.sourceFocusBehavior)
             }
         }
-        settingsSubscription = settings.$value.dropFirst().scan((settings.value, settings.value)) { ($0.1, $1) }.sink { [weak self] previous, value in
+        settingsSubscription = settings.$value.removeDuplicates().dropFirst().sink { [weak self] value in
             guard let self else { return }
-            L10n.language = value.language
-            self.hotkeys.shortcut = value.shortcut
-            self.hotkeys.regionShortcut = value.effectiveRegionShortcut
-            self.hotkeys.closeAllShortcut = value.closeAllShortcut
-            self.hotkeys.quickRegionCapture = value.quickRegionCapture
-            self.hotkeys.quickCaptureModifiers = value.quickCaptureModifiers
-            if previous.triggerModifier != value.triggerModifier { self.hotkeys.triggerModifier = value.triggerModifier }
-            if !value.quickLook { self.preview.close() }
-            if previous.mediaSpace != value.mediaSpace { self.preview.close() }
-            for session in self.sessions {
-                // Preserve per-panel thresholds unless their corresponding global setting changes.
-                if previous.idleSeconds != value.idleSeconds { session.idleSeconds = value.idleSeconds }
-                if previous.changeSeconds != value.changeSeconds { session.changeSeconds = value.changeSeconds }
-                session.applyPreferences(value)
-                if previous.enhanceContrast != value.enhanceContrast { session.enhanced = value.enhanceContrast }
-                if previous.idleDetection != value.idleDetection { session.idleDetection = value.idleDetection }
-                if previous.changeDetection != value.changeDetection { session.changeDetection = value.changeDetection }
-                if previous.sensitiveDetection != value.sensitiveDetection { session.sensitiveDetection = value.sensitiveDetection }
-                if previous.fps(for: session.bundleID) != value.fps(for: session.bundleID) {
-                    session.setFPS(value.fps(for: session.bundleID))
-                }
-            }
-            if value.detectionNotifications && self.sessions.contains(where: { $0.idleDetection || $0.changeDetection }) {
-                self.detectionActions.prepareNotifications()
-            }
-            if !value.multiWindow { Array(self.sessions.dropLast()).forEach { $0.close() } }
-            if previous.autoHide != value.autoHide { self.updatePointerMonitoring(autoHide: value.autoHide) }
-            if previous.mediaControls != value.mediaControls { self.updateMediaMonitoring(enabled: value.mediaControls) }
-            if previous.sourceFocusBehavior != value.sourceFocusBehavior {
-                DispatchQueue.main.async { [weak self] in
-                    self?.updateFocusMonitoring(NSWorkspace.shared.frontmostApplication?.processIdentifier, refresh: true)
-                }
-            }
+            // @Published emits in willSet, so the stored value is still the previous one.
+            self.applySettings(value, previous: self.settings.value)
         }
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] notice in
             MainActor.assumeIsolated {
                 guard let self, let app = notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                if let pid = ApplicationIdentity.externalPID(app) { self.lastExternalPID = pid }
-                else if app.processIdentifier == getpid() { self.checkPermissions() }
+                let frontmost = NSWorkspace.shared.frontmostApplication
+                self.catalog.targets.remember(ApplicationIdentity.externalPID(app), frontmostPID: frontmost?.processIdentifier)
+                #if SOURCE_FOCUS_DIAGNOSTICS
+                NativeFocusDiagnostics.event("capture_target_activation", details: [
+                    "activated": app.processIdentifier, "frontmost": frontmost?.processIdentifier ?? 0,
+                    "picker": self.catalog.targets.pickerPID ?? 0, "saved": self.catalog.targets.lastExternalPID ?? 0
+                ])
+                #endif
+                if app.processIdentifier == getpid() { self.checkPermissions() }
                 if !self.sessions.isEmpty {
                     self.scheduleStageRefresh()
                     self.updateFocusMonitoring(app.processIdentifier, refresh: true)
@@ -181,6 +123,7 @@ final class ApplicationModel: ObservableObject {
         observers.append(center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] notice in
             MainActor.assumeIsolated {
                 guard let self, let app = notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                self.catalog.targets.didTerminate(app.processIdentifier)
                 self.sessions.filter { $0.source.owningApplication?.processID == app.processIdentifier }.forEach { $0.close() }
             }
         })
@@ -188,6 +131,36 @@ final class ApplicationModel: ObservableObject {
             MainActor.assumeIsolated { self?.scheduleStageRefresh() }
         })
         checkPermissions()
+    }
+
+    private func applySettings(_ value: Preferences, previous: Preferences) {
+        L10n.language = value.language
+        hotkeys.apply(value)
+        if (previous.quickLook && !value.quickLook) || previous.mediaSpace != value.mediaSpace { preview.close() }
+        if previous.multiWindow && !value.multiWindow { Array(sessions.dropLast()).forEach { $0.close() } }
+        let updatePanels = value.needsPanelUpdate(from: previous)
+        let updateFPS = previous.defaultFPS != value.defaultFPS || previous.appFrameRates != value.appFrameRates
+        for session in sessions {
+            if previous.idleSeconds != value.idleSeconds { session.idleSeconds = value.idleSeconds }
+            if previous.changeSeconds != value.changeSeconds { session.changeSeconds = value.changeSeconds }
+            if updatePanels { session.applyPreferences(value, previous: previous) }
+            if previous.enhanceContrast != value.enhanceContrast { session.enhanced = value.enhanceContrast }
+            if previous.idleDetection != value.idleDetection { session.idleDetection = value.idleDetection }
+            if previous.changeDetection != value.changeDetection { session.changeDetection = value.changeDetection }
+            if previous.sensitiveDetection != value.sensitiveDetection { session.sensitiveDetection = value.sensitiveDetection }
+            if updateFPS { session.setFPS(value.fps(for: session.bundleID)) }
+        }
+        if value.detectionNotifications && !previous.detectionNotifications &&
+            sessions.contains(where: { $0.idleDetection || $0.changeDetection }) {
+            detectionActions.prepareNotifications()
+        }
+        if previous.autoHide != value.autoHide { updatePointerMonitoring(autoHide: value.autoHide) }
+        if previous.mediaControls != value.mediaControls { updateMediaMonitoring(enabled: value.mediaControls) }
+        if previous.sourceFocusBehavior != value.sourceFocusBehavior {
+            DispatchQueue.main.async { [weak self] in
+                self?.updateFocusMonitoring(NSWorkspace.shared.frontmostApplication?.processIdentifier, refresh: true)
+            }
+        }
     }
 
     func checkPermissions() {
@@ -228,38 +201,43 @@ final class ApplicationModel: ObservableObject {
         sessions.forEach { $0.dismissPendingRegionOutline() }
     }
 
-    func receive(_ request: CaptureRequest, toggleExisting: Bool = false) {
+    private func submitCapture(selecting: Bool = false, operation: @escaping @MainActor (Int) async throws -> Void) {
         cancelRegionSelection()
-        let pid = preferredPID()
+        if !settings.value.multiWindow { cancelCaptureTasks() }
         captureGeneration += 1
         let generation = captureGeneration
         let token = UUID()
         let task = Task {
             defer {
-                if request.region {
-                    // A cancelled predecessor must not clear the next selection's task.
-                    if !Task.isCancelled { selectionTask = nil }
+                if selecting {
+                    if generation == captureGeneration { selectionTask = nil }
                 } else { captureTasks[token] = nil }
-                discardUnusedCatalog()
             }
-            guard !Task.isCancelled else { return }
-            await catalog.refresh()
-            guard !Task.isCancelled else { return }
-            guard generation == captureGeneration || settings.value.multiWindow else { return }
-            if let issue = catalog.error { error = issue; return }
             do {
-                let source = try catalog.resolve(request, preferredPID: pid)
-                if request.region { try await selectRegion(source, generation: generation) }
-                else { start(source, viewport: .initial(anchor: request.anchor, factor: request.zoom), toggleExisting: toggleExisting) }
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+                try Task.checkCancellation()
+                try await operation(generation)
+            } catch is CancellationError {
+                return
+            } catch {
+                if acceptsCapture(generation) { self.error = error.localizedDescription }
+            }
         }
-        if request.region { selectionTask = task }
+        if selecting { selectionTask = task }
         else { captureTasks[token] = task }
     }
 
-    private func discardUnusedCatalog() {
-        // Concurrent requests can await the same ScreenCaptureKit enumeration.
-        if selectionTask == nil && captureTasks.isEmpty { catalog.discardWindows() }
+    private func acceptsCapture(_ generation: Int) -> Bool {
+        !Task.isCancelled && (generation == captureGeneration || settings.value.multiWindow)
+    }
+
+    func receive(_ request: CaptureRequest, toggleExisting: Bool = false) {
+        let pid = preferredPID()
+        submitCapture(selecting: request.region) { [self] generation in
+            let source = try await catalog.resolve(request, preferredPID: pid)
+            guard acceptsCapture(generation) else { return }
+            if request.region { try await selectRegion(source, generation: generation) }
+            else { start(source, viewport: .initial(anchor: request.anchor, factor: request.zoom), toggleExisting: toggleExisting) }
+        }
     }
 
     func captureFocused(region: Bool) {
@@ -268,46 +246,42 @@ final class ApplicationModel: ObservableObject {
         receive(request, toggleExisting: true)
     }
 
+    func rememberFrontmostApp() {
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        catalog.targets.remember(ApplicationIdentity.externalPID(frontmost), frontmostPID: frontmost?.processIdentifier)
+    }
+
     func preferredPID() -> pid_t? {
-        ApplicationIdentity.externalPID(NSWorkspace.shared.frontmostApplication) ?? lastExternalPID
+        catalog.targets.preferredPID(externalPID: ApplicationIdentity.externalPID(NSWorkspace.shared.frontmostApplication))
     }
 
     private func quickCapture(at point: CGPoint, windowID: CGWindowID) {
-        cancelRegionSelection()
-        captureGeneration += 1
-        let generation = captureGeneration
-        let token = UUID()
-        captureTasks[token] = Task {
-            defer {
-                captureTasks[token] = nil
-                discardUnusedCatalog()
-            }
-            await catalog.refresh()
-            guard !Task.isCancelled, generation == captureGeneration || settings.value.multiWindow else { return }
-            if let issue = catalog.error { error = issue; return }
-            // Never fall through to a different window if the hit window disappeared.
-            guard let source = catalog.windows.first(where: {
-                $0.windowID == windowID && $0.isOnScreen && $0.frame.contains(point)
-            }) else { return }
-            let x = (point.x - source.frame.minX) / source.frame.width
-            let y = (point.y - source.frame.minY) / source.frame.height
-            do {
-                let viewport = settings.value.smartRegionCapture
-                    ? try await SmartRegionCapture.detect(source: source, at: point)
-                    : Viewport(rect: CGRect(x: x - 0.125, y: y - 0.125, width: 0.25, height: 0.25))
-                guard !Task.isCancelled, generation == captureGeneration || settings.value.multiWindow else { return }
-                let transition = RegionCaptureTransition(quickCapture: viewport, in: source.frame)
-                start(source, viewport: viewport, intent: .region, transition: transition)
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        submitCapture { [self] generation in
+            let source = try await catalog.windows().first { $0.windowID == windowID }
+            #if SOURCE_FOCUS_DIAGNOSTICS
+            NativeFocusDiagnostics.event("quick_capture_lookup", details: [
+                "windowID": windowID, "found": source != nil, "onScreen": source?.isOnScreen == true,
+                "containsPoint": source?.frame.contains(point) == true, "current": acceptsCapture(generation)
+            ])
+            #endif
+            guard let source, source.isOnScreen, source.frame.contains(point), acceptsCapture(generation) else { return }
+            let viewport = settings.value.smartRegionCapture
+                ? try await SmartRegionCapture.detect(source: source, at: point)
+                : SmartCapture.select(at: SmartCapture.normalized(point, in: source.frame), candidates: [])
+            guard acceptsCapture(generation) else { return }
+            let transition = RegionCaptureTransition(quickCapture: viewport, in: source.frame)
+            start(source, viewport: viewport, intent: .region, transition: transition)
         }
     }
 
     private func selectRegion(_ source: SCWindow, generation: Int) async throws {
         try await catalog.focus(source)
         try await Task.sleep(for: .milliseconds(180))
-        await catalog.refresh()
+        let windows = try await catalog.windows()
         guard !Task.isCancelled, generation == captureGeneration else { return }
-        guard let updated = catalog.windows.first(where: { $0.windowID == source.windowID }), updated.isOnScreen else {
+        guard let updated = windows.first(where: {
+            $0.windowID == source.windowID && $0.owningApplication?.processID == source.owningApplication?.processID
+        }), updated.isOnScreen else {
             throw RequestError.message(L10n.text("请先将来源窗口显示到当前桌面，再选择捕获区域。", "Show the source window on the current desktop before selecting a capture region."))
         }
         selector.select(frame: updated.frame) { [weak self] selection in
@@ -320,7 +294,9 @@ final class ApplicationModel: ObservableObject {
     func start(_ source: SCWindow, viewport: Viewport = .full, intent: PanelCaptureIntent = .window,
                toggleExisting: Bool = false, transition: RegionCaptureTransition? = nil) {
         let multiple = settings.value.multiWindow
-        let siblings = sessions.filter { $0.source.windowID == source.windowID }
+        let siblings = sessions.filter {
+            $0.source.windowID == source.windowID && $0.focusTarget.processID == source.owningApplication?.processID
+        }
         for existing in siblings {
             switch intent.match(existing: existing.captureIntent, multiple: multiple, toggleExisting: toggleExisting) {
             case .ignore: continue
@@ -361,7 +337,6 @@ final class ApplicationModel: ObservableObject {
         }
         session.onFrameRate = { [weak self] app, fps in self?.setFPS(app: app, fps: fps) }
         session.onResize = { [weak self] width in self?.settings.value.preferredWidth = width }
-        session.onChange = { [weak self] in self?.objectWillChange.send() }
         sessions.append(session)
         if settings.value.detectionNotifications && (session.idleDetection || session.changeDetection) {
             detectionActions.prepareNotifications()
@@ -373,14 +348,19 @@ final class ApplicationModel: ObservableObject {
     }
 
     func setFPS(app: String, fps: Int) {
+        guard Preferences.frameRates.contains(fps) else { return }
         settings.value.appFrameRates[app] = fps
-        sessions.filter { $0.bundleID == app }.forEach { $0.setFPS(fps) }
+    }
+
+    private func cancelCaptureTasks() {
+        captureTasks.values.forEach { $0.cancel() }
+        captureTasks.removeAll()
     }
 
     func closeAll(cancelPending: Bool = true) {
         if cancelPending {
             captureGeneration += 1
-            captureTasks.values.forEach { $0.cancel() }
+            cancelCaptureTasks()
             cancelRegionSelection()
         }
         Array(sessions).forEach { $0.close() }
@@ -424,6 +404,7 @@ final class ApplicationModel: ObservableObject {
     }
 
     private func startSessionMonitoring() {
+        updateFocusMonitoring(NSWorkspace.shared.frontmostApplication?.processIdentifier, refresh: false)
         guard ticker == nil else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -436,7 +417,6 @@ final class ApplicationModel: ObservableObject {
         timer.tolerance = 0.2
         ticker = timer
         RunLoop.main.add(timer, forMode: .common)
-        updateFocusMonitoring(NSWorkspace.shared.frontmostApplication?.processIdentifier, refresh: false)
         hotkeys.onTrackpadGesture = { [weak self] event, point in
             self?.magnification.handle(event, at: point) ?? false
         }
@@ -445,7 +425,8 @@ final class ApplicationModel: ObservableObject {
 
     private func updateFocusMonitoring(_ pid: pid_t?, refresh: Bool) {
         guard !sessions.isEmpty else { return }
-        guard settings.value.sourceFocusBehavior != .keep, let pid else {
+        guard settings.value.sourceFocusBehavior != .keep, let pid,
+              sessions.contains(where: { $0.focusTarget.processID == pid }) else {
             focusMonitor.stop()
             if refresh { focusMonitor.onChange?(nil) }
             return

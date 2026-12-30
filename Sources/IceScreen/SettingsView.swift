@@ -203,10 +203,9 @@ struct SettingsView: View {
                         HStack {
                             Text(app).lineLimit(1)
                             Spacer()
-                            Text("\(store.value.appFrameRates[app]!) FPS").foregroundStyle(.secondary)
+                            Text("\(store.value.fps(for: app)) FPS").foregroundStyle(.secondary)
                             Button(L10n.text("重置", "Reset", language: language)) {
                                 store.value.appFrameRates.removeValue(forKey: app)
-                                model.sessions.filter { $0.bundleID == app }.forEach { $0.setFPS(store.value.defaultFPS) }
                             }.controlSize(.small)
                         }
                     }

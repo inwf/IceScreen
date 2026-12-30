@@ -9,7 +9,7 @@
 
 ### Fixed
 
-- Zooming in and immediately resetting the zoom on a static window preserves idle and change notifications.
+- Zooming in and immediately resetting the zoom on a static window preserves idle and change notifications. When the crop changes, a late frame from the previous area can no longer trigger a false change alert or run a detection command.
 - When shortcut recovery or migration creates a conflict, capture takes priority and the conflicting close-all shortcut is disabled.
 - Opening the image picker now preserves the previous capture target while the picker starts and when it closes.
 - Returning to a full-screen window targets its window ID before activating the rest of the app, so a window on another desktop is less likely to take keyboard focus.
@@ -28,7 +28,7 @@
 
 ### 修复
 
-- 静止窗口放大后立即复位，仍能按时收到空闲提醒和下一次画面变化提醒。
+- 静止窗口放大后立即复位，仍能按时收到空闲提醒和下一次画面变化提醒。切换捕获区域时，旧区域迟到的画面不会再误触发变化提醒或检测命令。
 - 恢复设置或迁移快捷键时若出现冲突，优先保留捕获操作，停用与之冲突的“关闭全部浮窗”快捷键。
 - 打开图片选择器时保留原来的捕获目标，避免选图或取消后快捷键指向其他应用。
 - 切回全屏窗口时先按窗口 ID 定位，减少同一应用在其他桌面的窗口抢走键盘焦点的情况。

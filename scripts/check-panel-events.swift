@@ -1271,7 +1271,9 @@ enum PanelEventChecks {
         let output = StreamOutput()
         var events: [Bool] = []
         output.onActivity = { initial, _ in events.append(initial) }
-        output.setRunning(true)
+        let first = NSObject(), second = NSObject()
+        let a = ObjectIdentifier(first), b = ObjectIdentifier(second)
+        output.setStream(a)
         let original = buffer(80)
         var format: CMVideoFormatDescription?
         precondition(CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: original,
@@ -1287,26 +1289,33 @@ enum PanelEventChecks {
         precondition(StreamOutput.completeFrame(sample!) == nil)
         frameInfo[SCStreamFrameInfo.status.rawValue] = SCFrameStatus.complete.rawValue
         precondition(StreamOutput.completeFrame(sample!) === original)
-        output.queue.sync { output.acceptFrame(original) }
+        output.queue.sync { output.acceptFrame(original, from: a) }
         output.configureIdle(true)
         output.queue.sync {}
         settle()
         precondition(events == [true], "Enabling detection on a static frame must establish a baseline immediately.")
         let changed = buffer(180)
-        output.queue.sync { output.acceptFrame(changed) }
+        output.queue.sync { output.acceptFrame(changed, from: a) }
         RunLoop.main.run(until: Date().addingTimeInterval(1.2))
         precondition(events == [true, false], "The first change after enabling detection must be reported as a change.")
-        output.cropWillChange()
-        output.configureIdle(true)
-        output.queue.sync {}
+        output.setStream(nil)
+        output.queue.sync { output.acceptFrame(changed, from: a) }
+        output.setStream(b)
+        output.queue.sync { output.acceptFrame(changed, from: a) }
         settle()
-        precondition(events == [true, false], "The previous crop must not seed detection after a crop change.")
-        output.queue.sync { output.acceptFrame(original) }
+        precondition(events == [true, false], "Late frames must not seed the new crop.")
+        output.queue.sync { output.acceptFrame(original, from: b) }
         settle()
-        precondition(events == [true, false, true], "A different crop must establish its own detection baseline.")
-        output.queue.sync { output.acceptFrame(changed) }
-        output.setRunning(false)
-        output.queue.sync { output.acceptFrame(original) }
+        precondition(events == [true, false, true], "The only frame of a static crop must establish its baseline.")
+        output.queue.sync { output.acceptFrame(changed, from: a) }
+        RunLoop.main.run(until: Date().addingTimeInterval(1.1))
+        precondition(events.count == 3, "A retired stream must not trigger a change in the new crop.")
+        output.queue.sync {
+            output.acceptFrame(original, from: b)
+            output.acceptFrame(changed, from: b)
+        }
+        output.setStream(nil)
+        output.queue.sync { output.acceptFrame(original, from: b) }
         RunLoop.main.run(until: Date().addingTimeInterval(1.1))
         precondition(events.count == 3, "Stopped capture must not deliver detection events.")
         print("Passed native pixel-buffer baseline, change, and stopped-capture checks.")

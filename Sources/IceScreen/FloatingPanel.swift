@@ -151,8 +151,8 @@ final class CaptureSession: NSObject, Identifiable, NSWindowDelegate {
                 }
             }
         }
-        pipeline.onCropChange = { [weak self] in
-            guard let self, self.idleDetection || self.changeDetection else { return }
+        pipeline.onStreamReset = { [weak self] in
+            guard let self, !self.detectionSuspended, self.idleDetection || self.changeDetection else { return }
             self.resetDetection()
             self.updateStatus()
         }
@@ -242,7 +242,7 @@ final class CaptureSession: NSObject, Identifiable, NSWindowDelegate {
 
     private func configureDetection() {
         resetDetection()
-        pipeline.output.configureIdle(idleDetection || changeDetection, sensitive: sensitiveDetection)
+        pipeline.configureDetection(idleDetection || changeDetection, sensitive: sensitiveDetection)
         if idleDetection || changeDetection { onDetectionEnabled?() }
         updateStatus()
     }

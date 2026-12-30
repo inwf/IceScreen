@@ -6,7 +6,7 @@ import IceCore
 final class CapturePipeline {
     let output = StreamOutput()
     private let filter: SCContentFilter
-    var onCropChange: (() -> Void)?
+    var onStreamReset: (() -> Void)?
     var onError: ((Error) -> Void)?
 
     private struct Configuration: Equatable {
@@ -34,20 +34,17 @@ final class CapturePipeline {
         make: { [filter, output] configuration in
             let stream = SCStream(filter: filter, configuration: configuration.make(), delegate: output)
             try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
-            output.setRunning(true, stream: stream)
+            output.setStream(ObjectIdentifier(stream))
             return stream
         },
         start: { try await $0.startCapture() },
-        update: { [weak self, output] stream, previous, next in
-            // Compare the coalesced crop with the live stream before new frames can arrive.
-            if previous.crop != next.crop {
-                output.cropWillChange()
-                self?.onCropChange?()
-            }
-            try await stream.updateConfiguration(next.make())
-        },
+        changesCrop: { $0.crop != $1.crop },
+        update: { stream, _, next in try await stream.updateConfiguration(next.make()) },
         stop: { try await $0.stopCapture() },
-        detach: { [output] in output.setRunning(false) },
+        detach: { [weak self, output] in
+            output.setStream(nil)
+            self?.onStreamReset?()
+        },
         report: { [weak self] in self?.onError?($0) })
 
     init(source: SCWindow) {
@@ -62,9 +59,16 @@ final class CapturePipeline {
                                        pixels: CaptureSizing.pixels(points: size, scale: scale), fps: fps))
     }
 
+    func configureDetection(_ enabled: Bool, sensitive: Bool) {
+        // Invalidate any mixed stream before sampling its retained frame.
+        driver.setCropIsolation(enabled)
+        output.configureIdle(enabled, sensitive: sensitive)
+    }
+
     func setRunning(_ value: Bool) { driver.setRunning(value) }
 
     func close() {
+        onStreamReset = nil
         driver.close()
         output.mailbox.deliver = nil
         output.onActivity = nil

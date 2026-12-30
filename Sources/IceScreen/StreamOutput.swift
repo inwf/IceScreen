@@ -51,7 +51,6 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private var samplingGeneration = 0
     private var detectIdle = false
     private var lastFrame: CVPixelBuffer?
-    private var running = false
     private var sampling = FrameSampling()
     private var deferredSample: DispatchWorkItem?
     private var detector = IdleDetector()
@@ -62,27 +61,17 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             detectIdle = enabled
             detector.sensitive = sensitive
             resetSampling(detectionGeneration)
-            if enabled, running, let lastFrame { scheduleSample(lastFrame) }
+            if enabled, activeStream != nil, let lastFrame { scheduleSample(lastFrame) }
         }
     }
 
-    @MainActor func cropWillChange() {
-        detectionGeneration += 1
-        queue.async { [self, detectionGeneration] in
-            lastFrame = nil
-            resetSampling(detectionGeneration)
-        }
-    }
-
-    @MainActor func setRunning(_ value: Bool, stream: SCStream? = nil) {
+    @MainActor func setStream(_ identifier: ObjectIdentifier?) {
         generation += 1
         detectionGeneration += 1
         mailbox.reset(to: generation)
-        let identifier = stream.map(ObjectIdentifier.init)
         queue.async { [self, generation, detectionGeneration] in
             activeStream = identifier
             frameGeneration = generation
-            running = value
             lastFrame = nil
             resetSampling(detectionGeneration)
         }
@@ -101,8 +90,8 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard ObjectIdentifier(stream) == activeStream, running, type == .screen, let buffer = Self.completeFrame(sampleBuffer) else { return }
-        acceptFrame(buffer)
+        guard type == .screen else { return }
+        acceptFrame(Self.completeFrame(sampleBuffer), from: ObjectIdentifier(stream))
     }
 
     static func completeFrame(_ sampleBuffer: CMSampleBuffer) -> CVPixelBuffer? {
@@ -116,8 +105,8 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     }
 
     // 由帧队列调用；保留一个缓冲区以便在静止画面上开启检测时建立基准。
-    func acceptFrame(_ buffer: CVPixelBuffer) {
-        guard running else { return }
+    func acceptFrame(_ frame: @autoclosure () -> CVPixelBuffer?, from stream: ObjectIdentifier) {
+        guard stream == activeStream, let buffer = frame() else { return }
         mailbox.submit(buffer, generation: frameGeneration)
         lastFrame = buffer
         if detectIdle { scheduleSample(buffer) }

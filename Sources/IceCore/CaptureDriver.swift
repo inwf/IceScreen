@@ -4,6 +4,7 @@
 public final class CaptureDriver<Stream: AnyObject, Configuration: Equatable> {
     private let make: @MainActor (Configuration) throws -> Stream
     private let start: @MainActor (Stream) async throws -> Void
+    private let changesCrop: @MainActor (Configuration, Configuration) -> Bool
     private let update: @MainActor (Stream, Configuration, Configuration) async throws -> Void
     private let stop: @MainActor (Stream) async throws -> Void
     private let detach: @MainActor () -> Void
@@ -12,17 +13,21 @@ public final class CaptureDriver<Stream: AnyObject, Configuration: Equatable> {
     private var retiring: Stream?
     private var requested: Configuration?
     private var applied: Configuration?
+    private var isolateCrops = false
+    private var mixedCrops = false
     private var running = false
     private var closed = false
     private var worker: Task<Void, Never>?
 
     public init(make: @escaping @MainActor (Configuration) throws -> Stream,
                 start: @escaping @MainActor (Stream) async throws -> Void,
+                changesCrop: @escaping @MainActor (Configuration, Configuration) -> Bool = { _, _ in false },
                 update: @escaping @MainActor (Stream, Configuration, Configuration) async throws -> Void,
                 stop: @escaping @MainActor (Stream) async throws -> Void,
                 detach: @escaping @MainActor () -> Void, report: @escaping @MainActor (Error) -> Void) {
         self.make = make
         self.start = start
+        self.changesCrop = changesCrop
         self.update = update
         self.stop = stop
         self.detach = detach
@@ -38,13 +43,28 @@ public final class CaptureDriver<Stream: AnyObject, Configuration: Equatable> {
     public func setRunning(_ value: Bool) {
         guard !closed, value != running else { return }
         running = value
-        if !value, let current {
-            retiring = current
-            self.current = nil
-            applied = nil
-            detach()
-        }
+        if !value { retireCurrent() }
         schedule()
+    }
+
+    /// A stream updated in place can still deliver the old crop. When detection
+    /// starts, retire it even if the configuration update is still suspended.
+    public func setCropIsolation(_ enabled: Bool) {
+        guard !closed, isolateCrops != enabled else { return }
+        isolateCrops = enabled
+        if enabled && mixedCrops {
+            retireCurrent()
+            schedule()
+        }
+    }
+
+    private func retireCurrent() {
+        guard let current else { return }
+        retiring = current
+        self.current = nil
+        applied = nil
+        mixedCrops = false
+        detach()
     }
 
     public func close() {
@@ -56,6 +76,7 @@ public final class CaptureDriver<Stream: AnyObject, Configuration: Equatable> {
         guard stream === current else { return }
         current = nil
         applied = nil
+        mixedCrops = false
         running = false
         detach()
         report(error)
@@ -73,6 +94,13 @@ public final class CaptureDriver<Stream: AnyObject, Configuration: Equatable> {
                     continue
                 }
                 guard running, let configuration = requested, configuration != applied else { return }
+                if let previous = applied, changesCrop(previous, configuration) {
+                    if isolateCrops {
+                        retireCurrent()
+                        continue
+                    }
+                    mixedCrops = true
+                }
                 let stream: Stream
                 do {
                     stream = try current ?? make(configuration)

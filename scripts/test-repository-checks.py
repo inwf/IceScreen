@@ -2,11 +2,24 @@ import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
+import ci_github
 import repository_checks
 from repository_checks import check_changelog, check_notes, check_pairs, check_swift, ci_base, section_layout
+
+
+def init_repository(source):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+            cwd=source, text=True,
+        ).strip()
+
+    git("init", "-q", "-b", "main")
+    return git
 
 
 class RepositoryTests(unittest.TestCase):
@@ -47,19 +60,75 @@ class RepositoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci_base()
 
+    def test_dispatch_checks_selected_tag_before_build_or_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            checkout = Path(tmp) / "checkout"
+            output = Path(tmp) / "output"
+            marker = Path(tmp) / "checked"
+            scripts = source / "scripts"
+            scripts.mkdir(parents=True)
+
+            git = init_repository(source)
+            record = (
+                "import os, subprocess, sys\n"
+                "with open(os.environ['CHECK_LOG'], 'a') as log:\n"
+                "    print(subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),"
+                " *sys.argv, file=log)\n"
+            )
+            (scripts / "release-notes.py").write_text(record)
+            git("add", ".")
+            git("commit", "-qm", "Legacy release")
+            legacy = git("rev-parse", "HEAD")
+            (scripts / "repository_checks.py").write_text(record)
+            (scripts / "test-repository-checks.py").write_text(record)
+            git("add", ".")
+            git("commit", "-qm", "Tagged release")
+            target = git("rev-parse", "HEAD")
+            (scripts / "repository_checks.py").write_text("raise SystemExit(3)\n")
+            git("commit", "-qam", "Broken release")
+            broken = git("rev-parse", "HEAD")
+            (scripts / "repository_checks.py").write_text("raise SystemExit(1)\n")
+            git("commit", "-qam", "Unrelated branch failure")
+            branch = git("rev-parse", "HEAD")
+            git("clone", "-q", "--depth=1", source.as_uri(), str(checkout))
+            with (
+                chdir(checkout),
+                patch.dict(os.environ, GITHUB_REPOSITORY="test/repo", GITHUB_EVENT_NAME="workflow_dispatch",
+                           GITHUB_SHA=branch, RELEASE_TAG="v1.2.3", GITHUB_OUTPUT=str(output), CHECK_LOG=str(marker)),
+                patch.object(ci_github, "api") as api,
+                patch.object(ci_github, "reusable_run") as reuse,
+            ):
+                for sha, run in [(target, ""), (target, "42"), (legacy, "")]:
+                    api.return_value = {"sha": sha}
+                    reuse.return_value = run
+                    marker.write_text("")
+                    output.write_text("")
+                    ci_github.prepare()
+                    expected = [f"{sha} scripts/release-notes.py --tag v1.2.3"]
+                    if sha == target:
+                        expected[:0] = [f"{sha} scripts/repository_checks.py --ci",
+                                        f"{sha} scripts/test-repository-checks.py"]
+                    self.assertEqual(marker.read_text().splitlines(), expected)
+                    self.assertEqual(output.read_text(), f"sha={sha}\nrun_id={run}\n")
+                    self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), branch)
+
+                api.return_value = {"sha": broken}
+                reuse.return_value = "42"
+                output.write_text("")
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
+                    ci_github.prepare()
+                self.assertEqual(failure.exception.returncode, 3)
+                self.assertEqual(output.read_text(), "")
+                self.assertEqual(subprocess.check_output(["git", "worktree", "list"], text=True).count("\n"), 1)
+
     def test_main_push_includes_earlier_commits_beyond_shallow_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "source"
             checkout = Path(tmp) / "checkout"
             source.mkdir()
 
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
-                    cwd=source, text=True,
-                ).strip()
-
-            git("init", "-q", "-b", "main")
+            git = init_repository(source)
             git("commit", "-qm", "Base", "--allow-empty")
             before = git("rev-parse", "HEAD")
             (source / "README.md").write_text("English paragraph\n")

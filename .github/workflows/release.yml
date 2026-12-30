@@ -44,14 +44,10 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Check repository conventions
+      - name: Select and check the build commit
+        id: select
         env:
           PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          python3 scripts/repository_checks.py --ci
-          python3 scripts/test-repository-checks.py
-      - name: Select commit and verified artifact
-        id: select
         run: python3 scripts/ci_github.py prepare
 
   build:

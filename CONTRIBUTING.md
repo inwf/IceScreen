@@ -64,7 +64,7 @@ First check whether the job was assigned a runner. If it stayed unassigned becau
 - Pull requests run the same checks without publishing.
 - Pushing a `vX.Y.Z` tag looks for a successful, unexpired `main` build of the same commit and reuses it, or tests and builds again if none exists. After the checks pass, the workflow creates the GitHub Release with the universal DMG, ZIP, and `SHA256SUMS`.
 - The release notes come from the matching version in `CHANGELOG.md`. The tag must match `CFBundleShortVersionString` in `Info.plist`.
-- Running the workflow manually from the Actions page with an existing `vX.Y.Z` tag reuses or rebuilds its artifacts by the same rules and updates that release. Leaving the tag empty runs the checks only.
+- For a manual run with an existing `vX.Y.Z` tag, checks, builds, and publication use the same tagged commit, even when reusing artifacts. Tags that predate the repository checks use their own release notes script. Leave the tag empty to run checks only.
 
 To publish a version, update `Sources/IceScreen/Resources/Info.plist` and `CHANGELOG.md`, push to `main`, wait for the checks to pass, then create and push the tag:
 

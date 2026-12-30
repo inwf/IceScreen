@@ -64,7 +64,7 @@ Retina TIFF 生成到 `.build/dmg-background.tiff`，无需提交。检查会验
 - Pull Request 只执行同样的检查，不发布版本。
 - 推送 `vX.Y.Z` 标签后，工作流查找同一提交上成功且未过期的 `main` 构建产物；找到后直接复用，找不到则重新测试和构建。检查通过后创建 GitHub Release，上传通用 DMG、ZIP 和 `SHA256SUMS`。
 - Release 正文取自 `CHANGELOG.md` 中与标签对应的版本。标签必须与 `Info.plist` 中的 `CFBundleShortVersionString` 一致。
-- 在 Actions 页面手动运行时填写已有的 `vX.Y.Z` 标签，按相同规则复用或重新构建产物并更新该 Release；留空则只执行检查。
+- 在 Actions 页面手动运行时填写已有的 `vX.Y.Z` 标签，检查、构建和发布都使用该标签对应的提交，复用产物时也会检查该提交。早于仓库检查器的历史标签使用当时的发布说明脚本。标签留空则只执行检查。
 
 发布新版本时，先更新 `Sources/IceScreen/Resources/Info.plist` 和 `CHANGELOG.md`，推送到 `main` 并确认检查通过，再创建并推送对应标签：
 

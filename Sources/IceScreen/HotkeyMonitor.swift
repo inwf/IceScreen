@@ -45,6 +45,15 @@ final class HotkeyMonitor {
     ].map { UInt32($0.rawValue) })
     private var taps = ModifierTapSequence(interval: NSEvent.doubleClickInterval)
 
+    func apply(_ preferences: Preferences) {
+        shortcut = preferences.shortcut
+        regionShortcut = preferences.effectiveRegionShortcut
+        closeAllShortcut = preferences.closeAllShortcut
+        quickRegionCapture = preferences.quickRegionCapture
+        quickCaptureModifiers = preferences.quickCaptureModifiers
+        if triggerModifier != preferences.triggerModifier { triggerModifier = preferences.triggerModifier }
+    }
+
     private func registerTap() {
         if taps.tap(at: ProcessInfo.processInfo.systemUptime) {
             DispatchQueue.main.async { [weak self] in self?.onFunctionDoubleTap?() }

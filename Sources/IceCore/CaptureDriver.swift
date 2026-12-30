@@ -1,0 +1,102 @@
+/// Serializes stream operations. A pause retires the stream immediately, even
+/// if a resume arrives before start/update/stop has completed.
+@MainActor
+public final class CaptureDriver<Stream: AnyObject, Configuration: Equatable> {
+    private let make: @MainActor (Configuration) throws -> Stream
+    private let start: @MainActor (Stream) async throws -> Void
+    private let update: @MainActor (Stream, Configuration) async throws -> Void
+    private let stop: @MainActor (Stream) async throws -> Void
+    private let detach: @MainActor () -> Void
+    private let report: @MainActor (Error) -> Void
+    private var current: Stream?
+    private var retiring: Stream?
+    private var requested: Configuration?
+    private var applied: Configuration?
+    private var running = false
+    private var closed = false
+    private var worker: Task<Void, Never>?
+
+    public init(make: @escaping @MainActor (Configuration) throws -> Stream,
+                start: @escaping @MainActor (Stream) async throws -> Void,
+                update: @escaping @MainActor (Stream, Configuration) async throws -> Void,
+                stop: @escaping @MainActor (Stream) async throws -> Void,
+                detach: @escaping @MainActor () -> Void, report: @escaping @MainActor (Error) -> Void) {
+        self.make = make
+        self.start = start
+        self.update = update
+        self.stop = stop
+        self.detach = detach
+        self.report = report
+    }
+
+    public func configure(_ configuration: Configuration) {
+        guard !closed, requested != configuration else { return }
+        requested = configuration
+        if running { schedule() }
+    }
+
+    public func setRunning(_ value: Bool) {
+        guard !closed, value != running else { return }
+        running = value
+        if !value, let current {
+            retiring = current
+            self.current = nil
+            applied = nil
+            detach()
+        }
+        schedule()
+    }
+
+    public func close() {
+        setRunning(false)
+        closed = true
+    }
+
+    public func didStop(_ stream: Stream, error: Error) {
+        guard stream === current else { return }
+        current = nil
+        applied = nil
+        running = false
+        detach()
+        report(error)
+    }
+
+    private func schedule() {
+        guard worker == nil else { return }
+        worker = Task { [self] in
+            defer { worker = nil }
+            while true {
+                if let old = retiring {
+                    retiring = nil
+                    // An intentional stop can race the system stopping the same stream.
+                    try? await stop(old)
+                    continue
+                }
+                guard running, let configuration = requested, configuration != applied else { return }
+                let stream: Stream
+                let starting = current == nil
+                do {
+                    stream = try current ?? make(configuration)
+                } catch {
+                    running = false
+                    report(error)
+                    continue
+                }
+                current = stream
+                do {
+                    if starting { try await start(stream) }
+                    else { try await update(stream, configuration) }
+                    if current === stream { applied = configuration }
+                } catch {
+                    // The delegate may already have reported this failure, or
+                    // the user may have requested a replacement while suspended.
+                    guard current === stream else { continue }
+                    setRunning(false)
+                    report(error)
+                }
+            }
+        }
+    }
+
+    func settle() async { await worker?.value }
+}

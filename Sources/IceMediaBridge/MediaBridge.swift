@@ -20,7 +20,8 @@ private final class MediaBridge {
     private let send: Send
     private var targets: [String: AnyObject] = [:]
     private var refreshing = false
-    private var sentEmptySnapshot = false
+    private var feed = MediaSnapshotFeed()
+    private var refreshPending = false
     private var refreshNumber = 0
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
@@ -72,15 +73,21 @@ private final class MediaBridge {
                              rate: number("PlaybackRate") ?? 0, canSeek: (value("ProhibitsSkip") as? Bool) != true)
     }
 
-    func refresh() {
-        guard !refreshing else { return }
+    func refresh(force: Bool = false) {
+        if refreshing {
+            if force { refreshPending = true }
+            return
+        }
+        if force { feed.reset() }
         refreshing = true
         refreshNumber += 1
         let number = refreshNumber
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             guard let self, self.refreshNumber == number, self.refreshing else { return }
             self.refreshNumber += 1; self.refreshing = false; self.targets.removeAll()
-            Self.output(.init(errorCode: .timeout))
+            self.feed.reset()
+            self.refreshPending = false
+            Self.output(.init(snapshots: [], errorCode: .timeout))
         }
         clients(.main) { [weak self] list in
             guard let self, number == self.refreshNumber else { return }
@@ -93,37 +100,42 @@ private final class MediaBridge {
                 self.info(client, nil, false, .main) { data in
                     defer { group.leave() }
                     guard number == self.refreshNumber, let data, let value = self.snapshot(client, info: data, id: identifier) else { return }
+                    guard targets[identifier] == nil else { return }
                     targets[identifier] = client; snapshots.append(value)
                 }
             }
             group.notify(queue: .main) {
                 guard number == self.refreshNumber else { return }
                 self.targets = targets; self.refreshing = false
-                // Report startup and transitions to silence once. Repeated
-                // empty polls need no JSON, pipe write or parent wake-up.
-                if !snapshots.isEmpty || !self.sentEmptySnapshot {
-                    Self.output(.init(snapshots: snapshots))
+                if let changed = self.feed.changes(snapshots) {
+                    Self.output(.init(snapshots: changed))
                 }
-                self.sentEmptySnapshot = snapshots.isEmpty
+                if self.refreshPending {
+                    self.refreshPending = false
+                    self.refresh(force: true)
+                }
             }
         }
     }
 
     func receive(_ request: MediaRequest) {
-        if request.action == "refresh" { sentEmptySnapshot = false; refresh(); return }
-        guard let id = request.id, let target = targets[id] else {
+        guard case let .control(id, action) = request else { refresh(force: true); return }
+        guard let target = targets[id] else {
             Self.output(.init(errorCode: .sourceEnded)); return
         }
-        let codes: [String: Int32] = ["toggle": 2, "next": 4, "previous": 5, "seek": 24]
-        guard let code = codes[request.action] else { return }
+        let code: Int32
         var options: NSDictionary?
-        if request.action == "seek" {
-            guard let position = request.position, position.isFinite, position >= 0 else { return }
+        switch action {
+        case .toggle: code = 2
+        case .next: code = 4
+        case .previous: code = 5
+        case .seek(let position):
+            code = 24
             options = [key("kMRMediaRemoteOptionPlaybackPosition"): position]
         }
         send(code, options, origin(), target, false, .main) { result in
             if let error = result as? NSError { Self.output(.init(error: error.localizedDescription)) }
-            self.refresh()
+            self.refresh(force: true)
         }
     }
     static func output(_ response: MediaResponse) {

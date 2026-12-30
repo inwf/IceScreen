@@ -108,13 +108,12 @@ enum SourceFocusChecks {
         var sibling: SCWindow?
         NativeFocusDiagnostics.step("discover_fixture_windows")
         for _ in 0..<160 {
-            await catalog.refresh()
-            if let error = catalog.error { throw RequestError.message(error) }
-            source = catalog.windows.first { $0.owningApplication?.processID == sourceApp.processIdentifier
+            let windows = try await catalog.windows()
+            source = windows.first { $0.owningApplication?.processID == sourceApp.processIdentifier
                 && $0.title == "IceScreen focus check 1" }
-            other = catalog.windows.first { $0.owningApplication?.processID == otherApp.processIdentifier
+            other = windows.first { $0.owningApplication?.processID == otherApp.processIdentifier
                 && $0.title == "IceScreen focus check 1" }
-            sibling = catalog.windows.first { $0.owningApplication?.processID == sourceApp.processIdentifier
+            sibling = windows.first { $0.owningApplication?.processID == sourceApp.processIdentifier
                 && $0.title == "IceScreen focus check 2" }
             if source != nil && other != nil && sibling != nil { break }
             try await Task.sleep(for: .milliseconds(50))
@@ -237,6 +236,8 @@ enum SourceFocusChecks {
                 try require(siblingFocusedID == sibling.windowID, "The sibling must hold keyboard focus before restoration setup.")
                 return true
             }
+            let resolved = try await catalog.resolve(CaptureRequest(), preferredPID: sourceApp.processIdentifier)
+            try require(resolved.windowID == sibling.windowID, "Capture must resolve the exact focused sibling.")
             if minimized {
                 try await wait("request_minimize") {
                     try set(target, kAXMinimizedAttribute, kCFBooleanTrue)
@@ -669,11 +670,10 @@ enum SourceFocusChecks {
         var videoSource: SCWindow?
         NativeFocusDiagnostics.step("discover_terminal_and_fullscreen_windows")
         for _ in 0..<160 {
-            await catalog.refresh()
-            if let error = catalog.error { throw RequestError.message(error) }
-            source = catalog.windows.first { $0.owningApplication?.processID == terminal.processIdentifier
+            let windows = try await catalog.windows()
+            source = windows.first { $0.owningApplication?.processID == terminal.processIdentifier
                 && $0.isOnScreen && $0.frame.width >= 200 && $0.frame.height >= 200 && $0.title?.isEmpty == false }
-            videoSource = catalog.windows.first { $0.owningApplication?.processID == video.processIdentifier
+            videoSource = windows.first { $0.owningApplication?.processID == video.processIdentifier
                 && $0.title == "IceScreen focus check 1" }
             if source != nil && videoSource != nil { break }
             try await Task.sleep(for: .milliseconds(50))
@@ -981,14 +981,14 @@ enum SourceFocusChecks {
         let detecting = chrome.state.detectionTitle
         // Drive the capture callbacks synchronously so mouse and media events cannot refresh the panel.
         for display in [true, false] {
-            activity(true)
+            activity(true, ProcessInfo.processInfo.systemUptime)
             session.tick(at: ProcessInfo.processInfo.systemUptime + session.idleSeconds + 1)
             try require(session.idle && chrome.state.value.idle && chrome.state.value.message != nil,
                         "The panel must show the idle message before sleep.")
             session.suspend(true, display: display)
             session.suspend(false, display: display)
-            activity(true)
-            for _ in 0..<3 { activity(false) }
+            activity(true, ProcessInfo.processInfo.systemUptime)
+            for _ in 0..<3 { activity(false, ProcessInfo.processInfo.systemUptime) }
             try require(!session.idle && !chrome.state.value.idle && chrome.state.value.message == nil
                         && chrome.state.detectionTitle == detecting && chrome.state.value.detection,
                         "Wake must restore the detecting indicator and clear the idle message without other events.")

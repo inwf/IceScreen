@@ -7,9 +7,9 @@ import IceCore
 
 enum SmartRegionCapture {
     @MainActor static func detect(source: SCWindow, at point: CGPoint) async throws -> Viewport {
-        let normalized = CGPoint(x: (point.x - source.frame.minX) / source.frame.width,
-                                 y: (point.y - source.frame.minY) / source.frame.height)
-        let semantic = accessibleRegions(source: source, at: point)
+        let normalized = SmartCapture.normalized(point, in: source.frame)
+        let semantic = try await accessibleRegions(pid: source.owningApplication?.processID, frame: source.frame, at: point)
+        try Task.checkCancellation()
         let config = SCStreamConfiguration()
         let scale = min(1, 1280 / max(source.frame.width, source.frame.height))
         config.width = max(2, Int(source.frame.width * scale))
@@ -19,25 +19,31 @@ enum SmartRegionCapture {
         let image = try await SCScreenshotManager.captureImage(
             contentFilter: SCContentFilter(desktopIndependentWindow: source), configuration: config)
         try Task.checkCancellation()
-        return try await Task.detached(priority: .userInitiated) {
-            let region = try SmartCapture.detected(at: normalized, semantic: semantic) {
-                let request = VNDetectRectanglesRequest()
-                request.maximumObservations = 24
-                request.minimumConfidence = 0.65
-                request.minimumAspectRatio = 0.08
-                request.maximumAspectRatio = 1
-                request.minimumSize = 0.06
-                request.quadratureTolerance = 8
-                try VNImageRequestHandler(cgImage: image).perform([request])
-                return (request.results ?? []).map { CaptureCandidate(rect: SmartCapture.fromVision($0.boundingBox)) }
-            }
-            guard let region else { return SmartCapture.select(at: normalized, candidates: []) }
-            return trimLetterbox(image, selection: Viewport(rect: region), point: normalized)
-        }.value
+        return try await analyze(image, at: normalized, semantic: semantic)
     }
 
-    @MainActor private static func accessibleRegions(source: SCWindow, at point: CGPoint) -> [CaptureCandidate] {
-        guard AXIsProcessTrusted(), let pid = source.owningApplication?.processID else { return [] }
+    // Nonisolated async work inherits cancellation and runs off the main actor.
+    private static func analyze(_ image: CGImage, at normalized: CGPoint, semantic: [CaptureCandidate]) async throws -> Viewport {
+        try Task.checkCancellation()
+        let region = try SmartCapture.detected(at: normalized, semantic: semantic) {
+            let request = VNDetectRectanglesRequest()
+            request.maximumObservations = 24
+            request.minimumConfidence = 0.65
+            request.minimumAspectRatio = 0.08
+            request.maximumAspectRatio = 1
+            request.minimumSize = 0.06
+            request.quadratureTolerance = 8
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            return (request.results ?? []).map { CaptureCandidate(rect: SmartCapture.fromVision($0.boundingBox)) }
+        }
+        try Task.checkCancellation()
+        guard let region else { return SmartCapture.select(at: normalized, candidates: []) }
+        return trimLetterbox(image, selection: Viewport(rect: region), point: normalized)
+    }
+
+    private static func accessibleRegions(pid: pid_t?, frame: CGRect, at point: CGPoint) async throws -> [CaptureCandidate] {
+        try Task.checkCancellation()
+        guard AXIsProcessTrusted(), let pid else { return [] }
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.08)
         var element: AXUIElement?
@@ -45,7 +51,9 @@ enum SmartRegionCapture {
         let roles: Set<String> = ["AXImage", "AXVideo", "AXTable", "AXTextArea"]
         var result: [CaptureCandidate] = []
         for _ in 0..<8 {
+            try Task.checkCancellation()
             guard let current = element else { break }
+            AXUIElementSetMessagingTimeout(current, 0.08)
             var role: CFTypeRef?, position: CFTypeRef?, size: CFTypeRef?, parent: CFTypeRef?
             AXUIElementCopyAttributeValue(current, kAXRoleAttribute as CFString, &role)
             if roles.contains(role as? String ?? "") {
@@ -53,12 +61,12 @@ enum SmartRegionCapture {
                 AXUIElementCopyAttributeValue(current, kAXSizeAttribute as CFString, &size)
                 if let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() {
                     var p = CGPoint.zero, s = CGSize.zero
-                    AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &p)
-                    AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &s)
-                    let rect = CGRect(x: (p.x - source.frame.minX) / source.frame.width,
-                                      y: (p.y - source.frame.minY) / source.frame.height,
-                                      width: s.width / source.frame.width, height: s.height / source.frame.height)
-                    result.append(.init(rect: rect, semantic: true))
+                    if AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &p),
+                       AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &s) {
+                        let rect = CGRect(origin: SmartCapture.normalized(p, in: frame),
+                                          size: CGSize(width: s.width / frame.width, height: s.height / frame.height))
+                        result.append(.init(rect: rect, semantic: true))
+                    }
                 }
             }
             guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parent) == .success,

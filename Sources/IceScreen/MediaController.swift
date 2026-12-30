@@ -15,8 +15,11 @@ final class MediaController {
 
     func start() {
         guard process == nil else { return }
-        automation.onError = { [weak self] in self?.onError?($0) }
-        automation.onComplete = { [weak self] in self?.send(.init(action: "refresh")) }
+        automation.onError = { [weak self] message in
+            self?.send(.refresh)
+            self?.onError?(message)
+        }
+        automation.onComplete = { [weak self] in self?.send(.refresh) }
         guard let resources = Bundle.main.resourceURL else { onError?(L10n.text("找不到媒体控制资源。", "Media control resources were not found.")); return }
         let library = Bundle.main.bundleURL.appendingPathComponent("Contents/Frameworks/libIceMediaBridge.dylib")
         let script = resources.appendingPathComponent("media-bridge.pl")
@@ -52,8 +55,8 @@ final class MediaController {
     }
     func send(_ request: MediaRequest) {
         guard let input else { return }
-        if request.action == "seek", let position = request.position,
-           let source = snapshots.first(where: { $0.id == request.id }),
+        if case let .control(id, .seek(position)) = request,
+           let source = snapshots.first(where: { $0.id == id }),
            let bundle = [source.parentBundleID, source.bundleID].compactMap({ $0 }).first(where: { MediaSeekAutomation.positionProperties[$0] != nil }) {
             automation.seek(bundle: bundle, position: position)
             return
@@ -68,7 +71,8 @@ final class MediaController {
         generation += 1; readTask?.cancel(); readTask = nil
         input?.closeFile(); input = nil
         if process?.isRunning == true { process?.terminate() }
-        process = nil; snapshots = []; onChange?([])
+        process = nil
+        if !snapshots.isEmpty { snapshots = []; onChange?([]) }
     }
 }
 #endif

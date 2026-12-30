@@ -77,6 +77,21 @@ public struct PanelVisibility: Equatable, Sendable {
 }
 
 public enum PanelGeometry {
+    public static func initialFrame(preferredWidth: Double, aspectRatio: Double, visibleFrame screen: CGRect,
+                                    anchor: ZoomAnchor, offset: Int) -> CGRect {
+        guard !screen.isEmpty, aspectRatio.isFinite, aspectRatio > 0 else { return .zero }
+        let width = min(preferredWidth, screen.width * 0.8, screen.height * 0.8 * aspectRatio)
+        let height = width / aspectRatio
+        let point = anchor.point
+        let step = CGFloat(offset % 5) * 16
+        // Cascade toward the interior from each edge, including on displays
+        // whose origin is above or to the left of the main display.
+        let x = screen.minX + 24 + (screen.width - width - 48) * point.x + (point.x < 0.5 ? step : -step)
+        let y = screen.minY + 24 + (screen.height - height - 48) * (1 - point.y) + (point.y > 0.5 ? step : -step)
+        return CGRect(x: min(max(screen.minX, x), screen.maxX - width),
+                      y: min(max(screen.minY, y), screen.maxY - height), width: width, height: height)
+    }
+
     public static func fittedFrame(_ frame: CGRect, aspectRatio: Double, visibleFrame: CGRect) -> CGRect {
         guard aspectRatio.isFinite, aspectRatio > 0, visibleFrame.width > 0, visibleFrame.height > 0 else { return frame }
         let width = min(max(80, frame.width), visibleFrame.width, visibleFrame.height * aspectRatio)

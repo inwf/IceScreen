@@ -11,7 +11,6 @@ final class SourceFocusMonitor {
     func observe(_ processID: pid_t) {
         guard pid != processID else { return }
         stop()
-        pid = processID
         let callback: AXObserverCallback = { _, _, _, context in
             guard let context else { return }
             let monitor = Unmanaged<SourceFocusMonitor>.fromOpaque(context).takeUnretainedValue()
@@ -19,8 +18,10 @@ final class SourceFocusMonitor {
         }
         var value: AXObserver?
         guard AXObserverCreate(processID, callback, &value) == .success, let value else { return }
+        pid = processID
         observer = value
         let application = AXUIElementCreateApplication(processID)
+        AXUIElementSetMessagingTimeout(application, 0.15)
         for notification in [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification] {
             AXObserverAddNotification(value, application, notification as CFString, Unmanaged.passUnretained(self).toOpaque())
         }
@@ -36,11 +37,8 @@ final class SourceFocusMonitor {
     }
 
     static func focusedWindowID(_ pid: pid_t) -> CGWindowID? {
-        var result: CFTypeRef?
-        let app = AXUIElementCreateApplication(pid)
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &result) == .success,
-              let result, CFGetTypeID(result) == AXUIElementGetTypeID() else { return nil }
-        let element = unsafeBitCast(result, to: AXUIElement.self)
+        guard let element = WindowActivation.focusedElement(of: pid) else { return nil }
+        if let id = try? WindowActivation.windowID(of: element) { return id }
         var positionValue: CFTypeRef?, sizeValue: CFTypeRef?, titleValue: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue)
         AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue)
@@ -63,7 +61,10 @@ final class SourceFocusMonitor {
             let titlePenalty = (entry[kCGWindowName as String] as? String) == (titleValue as? String) ? 0.0 : 1.0
             return (id, distance + titlePenalty)
         }
-        return matches.min { $0.1 < $1.1 }?.0
+        // A focus change can close the panel. Never guess between tied windows.
+        guard let best = matches.min(by: { $0.1 < $1.1 }),
+              !matches.contains(where: { $0.0 != best.0 && $0.1 == best.1 }) else { return nil }
+        return best.0
     }
 }
 #endif

@@ -59,6 +59,17 @@ final class WindowActivation {
 
     deinit { dlclose(library) }
 
+    static func focusedElement(of pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        var result: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &result) == .success,
+              let result, CFGetTypeID(result) == AXUIElementGetTypeID() else { return nil }
+        let element = unsafeBitCast(result, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(element, 0.15)
+        return element
+    }
+
     static func windowID(of element: AXUIElement) throws -> CGWindowID? {
         let connection = try connection.get()
         var identifier: CGWindowID = 0

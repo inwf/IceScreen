@@ -37,14 +37,26 @@ public struct MediaSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-public struct MediaRequest: Codable, Sendable {
-    public var id: String?
-    public var action: String
-    public var position: Double?
-    public init(id: String? = nil, action: String, position: Double? = nil) {
-        self.id = id; self.action = action; self.position = position
+/// Suppress repeated polls before encoding or waking the menu bar app.
+/// A paused track's position is independent of its sample timestamp.
+public struct MediaSnapshotFeed: Sendable {
+    private var last: [MediaSnapshot]?
+    public init() {}
+
+    public mutating func reset() { last = nil }
+
+    public mutating func changes(_ snapshots: [MediaSnapshot]) -> [MediaSnapshot]? {
+        let ordered = snapshots.sorted { $0.id < $1.id }
+        if let last, last.count == ordered.count, zip(last, ordered).allSatisfy({ old, new in
+            var comparable = new
+            if !new.playing { comparable.timestamp = old.timestamp }
+            return comparable == old
+        }) { return nil }
+        last = ordered
+        return ordered
     }
 }
+
 public struct MediaResponse: Codable, Sendable {
     public var snapshots: [MediaSnapshot]?
     public var error: String?

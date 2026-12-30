@@ -241,6 +241,22 @@ final class InteractionTests: XCTestCase {
         XCTAssertLessThanOrEqual(frame.height, 1080)
     }
 
+    func testAllPanelAnchorsCascadeWithinTheSelectedDisplay() {
+        for screen in [CGRect(x: -1600, y: 480, width: 1440, height: 900),
+                       CGRect(x: 100, y: -800, width: 640, height: 400)] {
+            for anchor in ZoomAnchor.allCases {
+                for ratio in [0.25, 1, 16.0 / 9, 4] {
+                    for index in 0..<10 {
+                        let frame = PanelGeometry.initialFrame(preferredWidth: 360, aspectRatio: ratio,
+                                                               visibleFrame: screen, anchor: anchor, offset: index)
+                        XCTAssertTrue(screen.contains(frame), "Offscreen panel at \(anchor) offset \(index)")
+                        XCTAssertEqual(frame.width / frame.height, ratio, accuracy: 0.0001)
+                    }
+                }
+            }
+        }
+    }
+
     func testRegionZoomDoesNotChangeAspectRatioAtEitherLimit() {
         let original = Viewport(rect: CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.1))
         for factor in [0.0001, 0.5, 1.2, 10, 1000] {

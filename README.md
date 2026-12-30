@@ -108,7 +108,7 @@ After dragging to select a region, you can use the source window as soon as you 
 
 Quick region capture first checks whether Accessibility can identify the element under the pointer. If it finds no suitable element, IceScreen looks for rectangles in a screenshot. It uses the same screenshot to trim matching black or white borders. With **Detect content boundaries during quick capture** turned off under **Settings → Panels**, it zooms into the area around the pointer instead. While you hold the quick capture modifiers, a single click reaches the app after the system double-click interval and drags pass through immediately.
 
-By default each new capture replaces the current panel. Turn on **Allow multiple panels** under **Settings → Panels** to keep several panels open. Region panels from the same window are then numbered Region 1, Region 2, and so on, and each one zooms, pauses, and closes on its own.
+By default each new capture replaces the current panel and cancels any capture request still in progress. Turn on **Allow multiple panels** under **Settings → Panels** to keep several panels open. Region panels from the same window are then numbered Region 1, Region 2, and so on, and each one zooms, pauses, and closes on its own.
 
 A panel closes by itself when its source window closes or its app quits.
 
@@ -196,6 +196,8 @@ IceScreen can watch a panel and tell you when something happens. Turn modes on f
 | Change | Content changes again after staying still, such as a new log line or chat message | 1–120 seconds, default 10 |
 | Subtle changes | Adds finer sampling to either mode, for spinners and thin progress bars | — |
 
+IceScreen samples at most once per second during continuous updates. When updates stop, it checks the last frame at the next sampling time.
+
 Click the wait time at the top of a panel to set it for that panel only. Detection pauses while a panel is paused, fully hidden, or the Mac is asleep, and starts timing again afterwards. Clicking a notification brings the source window to the front.
 
 ### Run a command
@@ -276,6 +278,8 @@ Without `--app` or `--window`, IceScreen captures the front window. If several w
 **Permissions keep resetting after an update.** macOS remembers permissions by app location. Keep IceScreen in Applications, quit it fully before replacing it, then open the new copy.
 
 **The screen recording prompt shows an old icon.** macOS caches that icon for the login session. Log out and back in to refresh it.
+
+**Some settings have reset.** IceScreen uses defaults for unreadable settings. If the entire settings file is unreadable, IceScreen leaves the saved data untouched until you change a setting.
 
 **Media controls don't appear.** The source app must share playback information with macOS. Check that **Show source media controls** is on under **Settings → Media**.
 

@@ -398,6 +398,10 @@ enum PanelEventChecks {
             defaults.removePersistentDomain(forName: suite)
             L10n.language = previousLanguage
         }
+        let truncated = Data("{".utf8)
+        defaults.set(truncated, forKey: "IceScreen.preferences.v1")
+        precondition(SettingsStore(defaults: defaults).value == Preferences())
+        precondition(defaults.data(forKey: "IceScreen.preferences.v1") == truncated)
         defaults.set(Data(#"{"panelOpacity":0.73,"autoHideOpacity":0.28}"#.utf8), forKey: "IceScreen.preferences.v1")
         let store = SettingsStore(defaults: defaults)
         precondition(store.value.language == .chinese && L10n.language == .chinese)
@@ -1266,7 +1270,7 @@ enum PanelEventChecks {
         }
         let output = StreamOutput()
         var events: [Bool] = []
-        output.onActivity = { events.append($0) }
+        output.onActivity = { initial, _ in events.append(initial) }
         output.setRunning(true)
         let original = buffer(80)
         var format: CMVideoFormatDescription?
@@ -1288,14 +1292,14 @@ enum PanelEventChecks {
         output.queue.sync {}
         settle()
         precondition(events == [true], "Enabling detection on a static frame must establish a baseline immediately.")
-        RunLoop.main.run(until: Date().addingTimeInterval(1.1))
         let changed = buffer(180)
         output.queue.sync { output.acceptFrame(changed) }
-        settle()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
         precondition(events == [true, false], "The first change after enabling detection must be reported as a change.")
+        output.queue.sync { output.acceptFrame(original) }
         output.setRunning(false)
         output.queue.sync { output.acceptFrame(original) }
-        settle()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.1))
         precondition(events.count == 2, "Stopped capture must not deliver detection events.")
         print("Passed native pixel-buffer baseline, change, and stopped-capture checks.")
     }
@@ -1323,6 +1327,14 @@ enum PanelEventChecks {
         precondition(usesMetal())
         view.enhanced = false
         precondition(!usesMetal() && view.layer?.contents as AnyObject? === surface)
+        #if PANEL_EVENT_DIAGNOSTICS
+        view.simulateMetalUnavailable = true
+        view.enhanced = true
+        precondition(!usesMetal() && view.layer?.contents as AnyObject? === surface,
+                     "Keep the original visible when enhancement is unavailable.")
+        view.simulateMetalUnavailable = false
+        view.enhanced = false
+        #endif
         view.releaseFrame()
         precondition(view.layer?.contents == nil && !usesMetal())
     }

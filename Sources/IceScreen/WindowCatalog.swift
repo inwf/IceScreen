@@ -6,42 +6,33 @@ import OSLog
 import IceCore
 
 @MainActor
-final class WindowCatalog: ObservableObject {
+final class WindowCatalog {
     private static let focusLog = Logger(subsystem: "org.icescreen.app", category: "SourceFocus")
-    @Published private(set) var windows: [SCWindow] = []
-    @Published private(set) var loading = false
-    @Published var error: String?
-    private var refreshTask: Task<Void, Never>?
+    private var refreshTask: Task<[SCWindow], Error>?
     private var focusGeneration = 0
 
-    func refresh() async {
-        if let refreshTask { await refreshTask.value; return }
-        let task = Task { await loadWindows() }
-        refreshTask = task
-        await task.value
-        refreshTask = nil
-    }
-
-    func discardWindows() {
-        windows.removeAll()
-    }
-
-    private func loadWindows() async {
-        loading = true
-        defer { loading = false }
-        do {
+    // Share only the in-flight enumeration. Each caller owns its immutable
+    // result, and a failed refresh cannot expose a previous window list.
+    func windows() async throws -> [SCWindow] {
+        try Task.checkCancellation()
+        let pending = refreshTask ?? Task {
+            defer { refreshTask = nil }
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-            windows = content.windows.filter { window in
+            return content.windows.filter { window in
                 guard window.windowLayer == 0, let owner = window.owningApplication,
                       !ApplicationIdentity.isIceScreen(processID: owner.processID, bundleID: owner.bundleIdentifier) else { return false }
                 let frame = window.frame
                 return frame.width >= 48 && frame.height >= 48
             }
-            error = nil
-        } catch { self.error = error.localizedDescription }
+        }
+        refreshTask = pending
+        let result = try await pending.value
+        try Task.checkCancellation()
+        return result
     }
 
-    func resolve(_ request: CaptureRequest, preferredPID: pid_t?) throws -> SCWindow {
+    func resolve(_ request: CaptureRequest, preferredPID: pid_t?) async throws -> SCWindow {
+        let windows = try await windows()
         // Preserve the original fallback and tie order, sorting only actual matches.
         func ordered(_ a: SCWindow, _ b: SCWindow) -> Bool {
             let lhs = a.owningApplication?.applicationName ?? ""
@@ -74,14 +65,12 @@ final class WindowCatalog: ObservableObject {
     }
 
     private func focusedWindow(in candidates: [SCWindow], pid: pid_t) -> SCWindow? {
-        guard !candidates.isEmpty else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        var result: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &result) == .success,
-              let result, CFGetTypeID(result) == AXUIElementGetTypeID() else { return nil }
-        if candidates.count == 1 { return candidates[0] }
-        let element = unsafeBitCast(result, to: AXUIElement.self)
-        // Read one snapshot across the process boundary, then score each window once.
+        guard !candidates.isEmpty, let element = WindowActivation.focusedElement(of: pid) else { return nil }
+        // Identical titles and frames are common for stacked windows.
+        if let id = try? WindowActivation.windowID(of: element) {
+            return candidates.first { $0.windowID == id && $0.owningApplication?.processID == pid }
+        }
+        // Some apps expose only title and bounds through Accessibility.
         var titleValue: CFTypeRef?, positionValue: CFTypeRef?, sizeValue: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleValue)
         AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue)
@@ -96,7 +85,7 @@ final class WindowCatalog: ObservableObject {
         let title = titleValue as? String
         var best: SCWindow?
         var bestScore = Double.infinity
-        for window in candidates {
+        for window in candidates where window.owningApplication?.processID == pid {
             let target = window.frame
             let titlePenalty: Double = title == window.title ? 0 : 1
             let score = titlePenalty + abs(position.x - target.minX) + abs(position.y - target.minY)

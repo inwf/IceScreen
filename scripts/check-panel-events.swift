@@ -1296,11 +1296,19 @@ enum PanelEventChecks {
         output.queue.sync { output.acceptFrame(changed) }
         RunLoop.main.run(until: Date().addingTimeInterval(1.2))
         precondition(events == [true, false], "The first change after enabling detection must be reported as a change.")
+        output.cropWillChange()
+        output.configureIdle(true)
+        output.queue.sync {}
+        settle()
+        precondition(events == [true, false], "The previous crop must not seed detection after a crop change.")
         output.queue.sync { output.acceptFrame(original) }
+        settle()
+        precondition(events == [true, false, true], "A different crop must establish its own detection baseline.")
+        output.queue.sync { output.acceptFrame(changed) }
         output.setRunning(false)
         output.queue.sync { output.acceptFrame(original) }
         RunLoop.main.run(until: Date().addingTimeInterval(1.1))
-        precondition(events.count == 2, "Stopped capture must not deliver detection events.")
+        precondition(events.count == 3, "Stopped capture must not deliver detection events.")
         print("Passed native pixel-buffer baseline, change, and stopped-capture checks.")
     }
 

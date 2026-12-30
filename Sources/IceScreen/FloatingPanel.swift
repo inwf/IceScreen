@@ -151,6 +151,11 @@ final class CaptureSession: NSObject, Identifiable, NSWindowDelegate {
                 }
             }
         }
+        pipeline.onCropChange = { [weak self] in
+            guard let self, self.idleDetection || self.changeDetection else { return }
+            self.resetDetection()
+            self.updateStatus()
+        }
         pipeline.output.onActivity = { [weak self] initial, now in
             guard let self, !self.closed, !self.detectionSuspended else { return }
             let changed = self.detection.activity(at: now, initial: initial, changeAfter: self.changeSeconds) == .change
@@ -196,11 +201,8 @@ final class CaptureSession: NSObject, Identifiable, NSWindowDelegate {
             pipeline = CapturePipeline(source: source)
             hasCapturedFrame = false
             bindPipeline()
-            if self.viewport == viewport, sourceSize == source.frame.size {
-                configureDetection()
-            } else {
-                setViewport(viewport, sourceSize: source.frame.size)
-            }
+            configureDetection()
+            setViewport(viewport, sourceSize: source.frame.size)
             if paused { togglePaused() }
             start(transition: transition)
         } else {
@@ -227,17 +229,19 @@ final class CaptureSession: NSObject, Identifiable, NSWindowDelegate {
         if !running { regionTransition?.finish() }
         if detectionSuspended == running {
             detectionSuspended = !running
-            detection.reset()
-            detectedChangeUntil = 0
-            idle = false
+            resetDetection()
         }
         pipeline.setRunning(running)
     }
 
-    private func configureDetection() {
+    private func resetDetection() {
         detection.reset()
         idle = false
         detectedChangeUntil = 0
+    }
+
+    private func configureDetection() {
+        resetDetection()
         pipeline.output.configureIdle(idleDetection || changeDetection, sensitive: sensitiveDetection)
         if idleDetection || changeDetection { onDetectionEnabled?() }
         updateStatus()
@@ -259,12 +263,6 @@ final class CaptureSession: NSObject, Identifiable, NSWindowDelegate {
         let oldRatio = viewport.rect.width / viewport.rect.height
         sourceSize = size
         viewport = value
-        if idleDetection || changeDetection {
-            detection.reset()
-            idle = false
-            detectedChangeUntil = 0
-            pipeline.output.configureIdle(true, sensitive: sensitiveDetection, useLastFrame: false)
-        }
         if resized || abs(oldRatio - value.rect.width / value.rect.height) > 0.00001 { fitPanelToContent() }
         configure()
         updateStatus()

@@ -4,7 +4,7 @@
 public final class CaptureDriver<Stream: AnyObject, Configuration: Equatable> {
     private let make: @MainActor (Configuration) throws -> Stream
     private let start: @MainActor (Stream) async throws -> Void
-    private let update: @MainActor (Stream, Configuration) async throws -> Void
+    private let update: @MainActor (Stream, Configuration, Configuration) async throws -> Void
     private let stop: @MainActor (Stream) async throws -> Void
     private let detach: @MainActor () -> Void
     private let report: @MainActor (Error) -> Void
@@ -18,7 +18,7 @@ public final class CaptureDriver<Stream: AnyObject, Configuration: Equatable> {
 
     public init(make: @escaping @MainActor (Configuration) throws -> Stream,
                 start: @escaping @MainActor (Stream) async throws -> Void,
-                update: @escaping @MainActor (Stream, Configuration) async throws -> Void,
+                update: @escaping @MainActor (Stream, Configuration, Configuration) async throws -> Void,
                 stop: @escaping @MainActor (Stream) async throws -> Void,
                 detach: @escaping @MainActor () -> Void, report: @escaping @MainActor (Error) -> Void) {
         self.make = make
@@ -74,7 +74,6 @@ public final class CaptureDriver<Stream: AnyObject, Configuration: Equatable> {
                 }
                 guard running, let configuration = requested, configuration != applied else { return }
                 let stream: Stream
-                let starting = current == nil
                 do {
                     stream = try current ?? make(configuration)
                 } catch {
@@ -84,8 +83,8 @@ public final class CaptureDriver<Stream: AnyObject, Configuration: Equatable> {
                 }
                 current = stream
                 do {
-                    if starting { try await start(stream) }
-                    else { try await update(stream, configuration) }
+                    if let previous = applied { try await update(stream, previous, configuration) }
+                    else { try await start(stream) }
                     if current === stream { applied = configuration }
                 } catch {
                     // The delegate may already have reported this failure, or

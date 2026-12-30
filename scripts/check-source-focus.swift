@@ -158,6 +158,7 @@ enum SourceFocusChecks {
         session.start()
         session.surface.layoutSubtreeIfNeeded()
         try await wait("capture_first_frame") { session.hasCapturedFrame }
+        try checkCoalescedZoom(session)
         try checkIdleAfterSleep(session)
         let afterCapture = try await readableFrame(capturedTarget)
         try require(afterCapture == original, "Capturing must preserve the source window frame.")
@@ -996,6 +997,32 @@ enum SourceFocusChecks {
     @MainActor private static func isOnScreen(_ id: CGWindowID) -> Bool {
         let entries = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
         return entries.first { ($0[kCGWindowNumber as String] as? CGWindowID) == id }?[kCGWindowIsOnscreen as String] as? Bool == true
+    }
+
+    @MainActor private static func checkCoalescedZoom(_ session: CaptureSession) throws {
+        NativeFocusDiagnostics.step("static_source_zoom_and_reset")
+        let previous = (session.idleDetection, session.changeDetection, session.onDetection)
+        defer {
+            session.onDetection = previous.2
+            session.idleDetection = previous.0
+            session.changeDetection = previous.1
+        }
+        session.idleDetection = true
+        session.changeDetection = true
+        var events: [DetectionEvent] = []
+        session.onDetection = { events.append($0) }
+        guard let activity = session.pipeline.output.onActivity else {
+            throw RequestError.message("Expected the capture activity callback.")
+        }
+        // Keep both requests in one main-actor turn. No intervening frame can restore the baseline.
+        let now = ProcessInfo.processInfo.systemUptime
+        activity(true, now)
+        session.zoomIn()
+        session.resetZoom()
+        session.tick(at: now + session.idleSeconds + 1)
+        try require(session.idle && events == [.idle], "An unmodified stream must retain its idle deadline.")
+        activity(false, now + max(session.idleSeconds, session.changeSeconds) + 2)
+        try require(!session.idle && events == [.idle, .change], "The next change must not become a new baseline.")
     }
 
     @MainActor private static func checkIdleAfterSleep(_ session: CaptureSession) throws {

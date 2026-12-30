@@ -56,13 +56,21 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private var deferredSample: DispatchWorkItem?
     private var detector = IdleDetector()
 
-    @MainActor func configureIdle(_ enabled: Bool, sensitive: Bool = false, useLastFrame: Bool = true) {
+    @MainActor func configureIdle(_ enabled: Bool, sensitive: Bool = false) {
         detectionGeneration += 1
         queue.async { [self, detectionGeneration] in
             detectIdle = enabled
             detector.sensitive = sensitive
             resetSampling(detectionGeneration)
-            if useLastFrame, enabled, running, let lastFrame { scheduleSample(lastFrame) }
+            if enabled, running, let lastFrame { scheduleSample(lastFrame) }
+        }
+    }
+
+    @MainActor func cropWillChange() {
+        detectionGeneration += 1
+        queue.async { [self, detectionGeneration] in
+            lastFrame = nil
+            resetSampling(detectionGeneration)
         }
     }
 

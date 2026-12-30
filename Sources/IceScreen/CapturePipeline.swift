@@ -6,6 +6,7 @@ import IceCore
 final class CapturePipeline {
     let output = StreamOutput()
     private let filter: SCContentFilter
+    var onCropChange: (() -> Void)?
     var onError: ((Error) -> Void)?
 
     private struct Configuration: Equatable {
@@ -37,7 +38,14 @@ final class CapturePipeline {
             return stream
         },
         start: { try await $0.startCapture() },
-        update: { try await $0.updateConfiguration($1.make()) },
+        update: { [weak self, output] stream, previous, next in
+            // Compare the coalesced crop with the live stream before new frames can arrive.
+            if previous.crop != next.crop {
+                output.cropWillChange()
+                self?.onCropChange?()
+            }
+            try await stream.updateConfiguration(next.make())
+        },
         stop: { try await $0.stopCapture() },
         detach: { [output] in output.setRunning(false) },
         report: { [weak self] in self?.onError?($0) })

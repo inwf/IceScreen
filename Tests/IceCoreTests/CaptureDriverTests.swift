@@ -20,7 +20,7 @@ final class CaptureDriverTests: XCTestCase {
                 return stream
             },
             start: { [unowned self] stream in events.append("start"); try await onStart?(stream) },
-            update: { [unowned self] _, value in events.append("update \(value)"); try onUpdate?() },
+            update: { [unowned self] _, _, value in events.append("update \(value)"); try onUpdate?() },
             stop: { [unowned self] _ in events.append("stop"); try onStop?() },
             detach: { [unowned self] in events.append("detach") },
             report: { [unowned self] _ in events.append("error") })
@@ -39,6 +39,43 @@ final class CaptureDriverTests: XCTestCase {
         f.driver.configure(2000)
         await f.driver.settle()
         XCTAssertEqual(f.events, ["make 1000", "start", "update 2000"])
+    }
+
+    @MainActor func testCoalescedZoomPreservesIdleAndChangeDetectionOnAStaticStream() async {
+        var detector = IdleDetector()
+        var detection = ContentDetection()
+        var updates = [Viewport]()
+        let driver = CaptureDriver<Stream, Viewport>(
+            make: { _ in Stream() }, start: { _ in },
+            update: { _, previous, next in
+                XCTAssertEqual(previous, .full)
+                updates.append(next)
+                detector.reset()
+                detection.reset()
+            },
+            stop: { _ in }, detach: {}, report: { XCTFail(String(describing: $0)) })
+        func frame(_ luminance: UInt8, at time: TimeInterval) -> DetectionEvent? {
+            _ = detector.observe([luminance], at: time)
+            return detection.activity(at: time, initial: detector.isInitialSample, changeAfter: 5)
+        }
+        driver.configure(.full)
+        driver.setRunning(true)
+        await driver.settle()
+        XCTAssertNil(frame(0, at: 0))
+        let zoomed = Viewport.full.zoomed(by: 1.25)
+        driver.configure(zoomed)
+        driver.configure(.full)
+        await driver.settle()
+        XCTAssertTrue(updates.isEmpty)
+        XCTAssertEqual(detection.tick(at: 21, idleAfter: 20), .idle)
+        XCTAssertEqual(frame(255, at: 22), .change)
+
+        driver.configure(zoomed)
+        await driver.settle()
+        XCTAssertEqual(updates, [zoomed])
+        XCTAssertNil(detection.tick(at: 43, idleAfter: 20))
+        XCTAssertNil(frame(0, at: 44))
+        XCTAssertTrue(detector.isInitialSample)
     }
 
     @MainActor func testPauseAndResumeWhileUpdatingRejectsOldFailures() async {

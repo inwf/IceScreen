@@ -52,7 +52,7 @@ Describe the behavior users will see, how you verified it, and the platform vers
 
 When you change user-visible behavior, update both `README.md` and `README.zh-CN.md`. When you change the development process, update both this file and `CONTRIBUTING.zh-CN.md`.
 
-Record changes under `Unreleased` in `CHANGELOG.md`. Each version has the full English text first, then `---`, then the full Simplified Chinese text. Both parts use matching categories with entries in the same order, and list only categories that have entries, such as `### Added` with `### 新增` and `### Fixed` with `### 修复`. Before a release, run `python3 scripts/release-notes.py --tag vX.Y.Z` to preview the release notes for a version.
+Record changes under `Unreleased`. Run `python3 scripts/repository_checks.py --base HEAD` before committing and `python3 scripts/test-repository-checks.py` to test the checks. Review translations for meaning and order. Preview release notes with `python3 scripts/release-notes.py --tag vX.Y.Z`.
 
 ## Troubleshooting Actions
 

@@ -29,6 +29,23 @@ final class QuickCaptureClickTests: XCTestCase {
         XCTAssertFalse(QuickCaptureModifiers().matches([]))
     }
 
+    func testEveryStoredModifierMaskKeepsItsIdentityAndMatchesOnlyValidExactChords() throws {
+        let symbols = [(4, "⌃"), (2, "⌥"), (8, "⇧"), (1, "⌘"), (16, "fn")]
+        for mask in 0...255 {
+            let value = QuickCaptureModifiers(rawValue: UInt8(mask))
+            let data = try JSONEncoder().encode(value)
+            XCTAssertEqual(data, Data(String(mask).utf8))
+            XCTAssertEqual(try JSONDecoder().decode(QuickCaptureModifiers.self, from: data), value)
+            XCTAssertEqual(value.display, symbols.filter { mask & $0.0 != 0 }.map { $0.1 }.joined())
+            let valid = (1...31).contains(mask)
+            XCTAssertEqual(value.isValid, valid)
+            for held in 0...255 {
+                let actual = value.matches(QuickCaptureModifiers(rawValue: UInt8(held)))
+                XCTAssertEqual(actual, valid && mask == held, "configured=\(mask), held=\(held)")
+            }
+        }
+    }
+
     func testModifierRecordingWaitsForReleaseAndKeepsTheFullChord() {
         var recording = ModifierChordRecording()
         XCTAssertNil(recording.update(.command))
